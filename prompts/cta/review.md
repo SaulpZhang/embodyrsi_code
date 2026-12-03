@@ -1,0 +1,1 @@
+Review the proposed action once against the goal, current plan, image and recent outcomes. Return exactly PASS if reasonable. Otherwise return one concrete suggestion, including a plan change if useful. Do not append PASS to a suggestion.

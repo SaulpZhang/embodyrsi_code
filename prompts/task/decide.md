@@ -1,0 +1,1 @@
+Reconsider the original proposal using the CTA suggestion, current image, goal and action feedback. Choose independently. Call exactly one legal robot action tool for immediate execution. You may keep the original action. Include updatedPlan only if the global plan needs revision. No reply to CTA is needed.

@@ -1,0 +1,38 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.secrets/
+*.key
+*.pem
+
+# Experiment outputs
+runs/
+logs/
+backups/
+swanlog/
+*.log
+
+# Downloaded assets, Docker exports and partial transfers
+/docker/assets/*
+!/docker/assets/.gitkeep
+*.tar
+*.tar.*
+*.tgz
+*.part
+.rsync-partial/
+
+# Python and Node
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+node_modules/
+*.tsbuildinfo
+
+# Local tools
+.DS_Store
+.idea/
+.vscode/

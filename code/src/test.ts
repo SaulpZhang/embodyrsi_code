@@ -1,0 +1,187 @@
+import "./actions.test.ts";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { plan, choose, type Ask } from "./protocol.ts";
+import { toolsFor, restore, materialize } from "./harness.ts";
+import { config, mind } from "./agents.ts";
+
+const root=mkdtempSync("/tmp/embody-");
+const view={frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
+  commands:["RotateLeft","RotateRight"]};
+const calls:string[]=[];
+function script(replies:string[]) {
+  calls.length=0;
+  const ask:Ask=async (role,phase)=>{
+    calls.push(role+"."+phase);
+    const reply=replies.shift();
+    assert(reply);
+    return reply;
+  };
+  return {ask,critic:true,log:()=>{}};
+}
+assert.equal(await plan(script(["find","check goal","find and verify"]),view),"find and verify");
+assert.deepEqual(calls,["TASK.plan","CTA.plan","TASK.revise"]);
+const a=await choose(script(["RotateLeft","look right","I agree\nRotateRight"]),view,"find");
+assert(a.correctionCandidate && a.action==="RotateRight");
+const accepted=await choose(script(["RotateLeft","PASS"]),view,"find");
+assert.equal(calls.length,2);
+assert.equal(accepted.dialogue[0].advice,"PASS");
+const b=await choose(script(["RotateLeft","right","RotateLeft"]),view,"find");
+assert.equal(b.action,"RotateLeft");
+assert(!b.correctionCandidate);
+assert.deepEqual(calls,["TASK.propose","CTA.review","TASK.decide"]);
+await assert.rejects(choose(script(["jump","PASS","jump"]),view,"find"),/Invalid Task command/);
+const c=await choose({...script(["RotateLeft"]),critic:false},view,"find");
+assert.equal(c.dialogue.length,0);
+assert.deepEqual(calls,["TASK.propose"]);
+
+assert.equal(await plan(script(["keep plan","PASS"]),view),"keep plan");
+assert.deepEqual(calls,["TASK.plan","CTA.plan"]);
+const actor=restore("Verify all subgoals."),critic=restore();
+import {box,snapshot} from "./native.ts";
+materialize(box("TASK"),actor,"TASK");
+materialize(box("CTA"),critic,"CTA");
+const tools=toolsFor(root,[view],"TASK");
+const invoke=async(name:string,args:object,role="TASK")=>(role==="TASK"?tools:toolsFor(root,[view],"CTA")).find(t=>t.name===name)!.execute("test",args,undefined,undefined,{} as any);
+const txt=async(name:string,args:object,role="TASK")=>(await invoke(name,args,role)).content.map((c:any)=>c.text).join("");
+await invoke("write",{path:"note.md",content:"private-marker"});
+const edit=tools.find(t=>t.name==="edit")!;
+const change={oldText:"private-marker",newText:"updated-marker"};
+await invoke("edit","edits" in (edit.parameters as any).properties?{path:"note.md",edits:[change]}:{path:"note.md",...change});
+assert.match(await txt("read",{path:"note.md"}),/updated-marker/);
+assert.match(await txt("grep",{pattern:"updated-marker",path:"."}),/note.md/);
+assert.match(await txt("find",{pattern:"*.md",path:"."}),/note.md/);
+assert.match(await txt("ls",{path:"."}),/note.md/);
+await assert.rejects(invoke("read",{path:"note.md"},"CTA"));
+await assert.rejects(invoke("read",{path:"/app/package.json"}));
+for(const role of ["TASK","CTA"]) {
+  const command="set -e; test ! -e /app/.env; test ! -e /app; test ! -e /opt/alfworld; test ! -e /proc/1; test ! -e /opt/boxes; test $(id -u) -ne 0; python -c 'import socket; socket.socket()' 2>/dev/null && exit 1; echo isolated; python -c 'print(12*7)'";
+  assert.match(await txt("bash",{command},role),/isolated\s+84/);
+}
+await invoke("bash",{command:"ln -s /app/.env badlink; mkdir -p skills/second; echo test > skills/second/SKILL.md"});
+const next=snapshot("TASK");
+assert(!("badlink" in next.files));
+assert(!("note.md" in snapshot("CTA").files));
+materialize(box("TASK"),next,"TASK");
+assert.match(await txt("read",{path:"note.md"}),/updated-marker/);
+assert.equal(JSON.parse(await txt("history",{})).observations.length,1);
+writeFileSync(root+"/0000.png",Buffer.from("image fixture"));
+assert.equal((await invoke("inspect_scene",{index:0})).content[1].type,"image");
+await assert.rejects(invoke("inspect_scene",{index:1}),/Unknown observation/);
+console.log("PASS 7 native tools, chroot, syscall filter, snapshots and scene access");
+assert.throws(()=>config(root+"/missing"),/ENOENT/);
+writeFileSync(root+"/.env",["EXPERIMENT=unit","MODE=full","SPLIT=train","START=0","EPISODES=1",
+  "MAX_CALLS=10","MAX_STEPS=1","TASK_THINKING=true","CTA_THINKING=true","TASK_MODEL=modelA","CTA_MODEL=modelB",
+  "TASK_BASE_URL=http://localhost:8000/v1","CTA_BASE_URL=http://localhost:8001/v1"].join("\n"));
+const cfg=config(root+"/.env");
+writeFileSync(root+"/.env",readFileSync(root+"/.env","utf8").replace("MAX_CALLS=10","MAX_CALLS=unlimited"));
+assert.equal(config(root+"/.env").calls,Infinity);
+assert.notEqual(cfg.TASK.id,cfg.CTA!.id);
+const events:any[]=[];
+const session=await mind("TASK",cfg,next,root,[view],false,{calls:0,tokens:0,limit:4},e=>events.push(e));
+assert.deepEqual(events[0].skills.sort(),["experience","second"]);
+assert(!events[0].tools.includes("develop_tool"));
+session.dispose();
+console.log("PASS planning, feedback, final authority, baselines, private memory, sandbox, reload, frozen skills, config");
+
+// Real Pi compaction and persistent sessions, with deterministic local SSE replies.
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { readdirSync } from "node:fs";
+const payloads:string[]=[];
+const requests:{model:string;thinking:boolean;capped:boolean}[]=[];
+let turns=0;
+let interaction=false;
+let repeatTool="";
+let direct=false;
+const server=createServer(async (req,res)=>{
+  let raw="";
+  for await (const part of req) raw+=part;
+  const body=JSON.parse(raw);
+  const summary=JSON.stringify(body.messages).includes("<conversation>");
+  if (!summary) requests.push({model:body.model,thinking:body.chat_template_kwargs?.enable_thinking,
+    capped:"max_tokens" in body || "max_completion_tokens" in body});
+  if (!summary) {turns++;payloads.push(JSON.stringify(body.messages));}
+  const answer=interaction?"CHECK_RIGHT_MARKER":summary?"SUMMARY_MARKER":"PASS";
+  const input=turns===10 && !summary?25000:1000;
+  res.writeHead(200,{"Content-Type":"text/event-stream"});
+  if (repeatTool && body.tool_choice==="none") direct=true;
+  if ((interaction && body.model==="modelA") || (repeatTool && !direct && turns<=4)) {
+    const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"call_"+turns,
+      function:{name:interaction?(turns===1?"RotateLeft":"RotateRight"):repeatTool,arguments:interaction?JSON.stringify(turns===1?{updatedPlan:"PLAN_ONE"}:turns===3?{updatedPlan:"PLAN_TWO"}:{}):repeatTool==="bash"?JSON.stringify({command:"pwd; id -u"}):"{}"}}]};
+    for(const choice of [{index:0,delta,finish_reason:null},{index:0,delta:{},finish_reason:"tool_calls"}])
+      res.write("data: "+JSON.stringify({model:body.model,choices:[choice]})+"\n\n");
+    res.end("data: [DONE]\n\n");
+    return;
+  }
+  for(const choice of [
+    {index:0,delta:{role:"assistant",content:answer},finish_reason:null},
+    {index:0,delta:{},finish_reason:"stop"}
+  ]) res.write("data: "+JSON.stringify({model:body.model,choices:[choice],
+    usage:{prompt_tokens:input,completion_tokens:1,total_tokens:input+1}})+"\n\n");
+  res.end("data: [DONE]\n\n");
+});
+server.listen(0,"127.0.0.1");
+await once(server,"listening");
+try {
+  const addr=server.address();
+  assert(addr && typeof addr==="object");
+  for(const role of ["TASK","CTA"] as const) {
+    turns=0;
+    payloads.length=0;
+    cfg[role]!.baseUrl="http://127.0.0.1:"+addr.port+"/v1";
+    const dir=root+"/compact";
+    const logs:any[]=[];
+    const bot=await mind(role,cfg,restore(),dir,[view],false,{calls:0,tokens:0,limit:15},e=>logs.push(e));
+    try {
+      for(let i=0;i<11;i++) await bot.ask("plan",{id:"MARKER_"+i+"_",pad:"x".repeat(8500)},undefined,1);
+      assert(payloads[9].includes("MARKER_0_"),"history was cut before threshold");
+      assert(logs.some(e=>e.type==="compaction_end" && e.reason==="threshold" &&
+        e.result?.summary.includes("SUMMARY_MARKER")));
+      assert(payloads[10].includes("SUMMARY_MARKER") && payloads[10].includes("MARKER_9_"));
+      assert(!payloads[10].includes("MARKER_0_"));
+      const sessions=dir+"/"+role+"/sessions/";
+      const data=readFileSync(sessions+readdirSync(sessions)[0],"utf8");
+      assert(data.includes("MARKER_0_") && data.includes("SUMMARY_MARKER"));
+      console.log("PASS",role,"full history, automatic summary, follow-up, original log");
+    } finally {bot.dispose();}
+  }
+  for(const name of ["history","MoveAhead","bash"]) {
+    turns=0;direct=false;repeatTool=name;
+    const logs:any[]=[];
+    const bot=await mind("TASK",cfg,restore(),root+"/repeat-"+name,[view],false,
+      {calls:0,tokens:0,limit:Infinity},e=>logs.push(e));
+    try {
+      await bot.ask("plan",view,undefined,Infinity);
+      assert(direct && turns===(name==="MoveAhead"?2:3));
+      assert(logs.some(e=>e.type==="direct_answer" && e.tool===name));
+      if(name==="bash") assert(payloads.at(-1)!.includes("/work") && payloads.at(-1)!.includes("45001"));
+      console.log("PASS loop recovery",name,turns);
+    } finally {bot.dispose();}
+  }
+  turns=0; interaction=true; direct=false; repeatTool=""; payloads.length=0;
+  const budget={calls:0,tokens:0,limit:Infinity};
+  const make=async(role:"TASK"|"CTA")=>mind(role,cfg,restore(),root+"/single",[view],false,budget,()=>{});
+  const bots={TASK:await make("TASK"),CTA:await make("CTA")};
+  const ask:Ask=(role,phase,input,frame,hold,update)=>bots[role].ask(phase,input,undefined,Infinity,update);
+  try {
+    const flow={ask,critic:true,log:()=>{}};
+    const one=await choose(flow,view,"initial");
+    assert.equal(turns,3);
+    assert.equal(one.action,"RotateRight");
+    assert.equal(one.plan,"PLAN_TWO");
+    assert.equal(one.dialogue.length,1);
+    assert(payloads[1].includes("PLAN_ONE"));
+    assert(payloads[2].includes("CHECK_RIGHT_MARKER") && payloads[2].includes("RotateLeft"));
+    assert(JSON.parse(payloads[2]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
+    const two=await choose(flow,view,one.plan);
+    assert.equal(turns,6);
+    assert.equal(two.plan,"PLAN_TWO");
+    assert(JSON.stringify(JSON.parse(payloads[3]).at(-1)).includes("PLAN_TWO"));
+    assert(JSON.stringify(JSON.parse(payloads[4]).at(-1)).includes("PLAN_TWO"));
+    console.log("PASS single CTA review, same Pi context, action revision and dynamic plan propagation");
+  } finally {bots.TASK.dispose();bots.CTA.dispose();}
+  assert.deepEqual(new Set(requests.map(r=>r.model)),new Set(["modelA","modelB"]));
+  assert(requests.every(r=>r.thinking===true && !r.capped),JSON.stringify(requests.filter(r=>r.capped||!r.thinking)));
+  console.log("PASS both agents use server-side output budgets with thinking enabled",requests.length);
+} finally {server.close();}

@@ -1,0 +1,152 @@
+import {snapshot} from "./native.ts";
+import {chownSync,readdirSync,lstatSync} from "node:fs";
+import { restore, materialize, type View } from "./harness.ts";
+import { plan, choose, type Ask } from "./protocol.ts";
+import { spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { config, mind, type Role } from "./agents.ts";
+import assert from "node:assert/strict";
+
+type State = { game:string; frame:string; instruction:string; commands:string[];
+  held:string[]; success:boolean; errorMessage:string; won:boolean };
+
+const cfg = config();
+const command = process.argv[2] ?? "run";
+const offline = command === "offline";
+const test = command !== "run";
+if (test) {
+  cfg.name = "test-" + randomUUID();
+  cfg.count = 1;
+  cfg.steps = offline ? 1 : 2;
+  cfg.calls = 32;
+  if (!offline && (!cfg.CTA || cfg.split !== "train")) throw Error("smoke requires full + train");
+}
+
+async function episode(index:number) {
+  const started=performance.now();
+  const learn = !offline && cfg.split === "train" && cfg.mode !== "fixed";
+  const group = "runs/" + cfg.name + "/" + (cfg.mode === "solo" ? "full" : cfg.mode);
+  const batchId=!test && cfg.count===1 ? process.env.EMBODY_ATTEMPT : undefined;
+  if(batchId && !/^[0-9a-f-]{36}$/.test(batchId)) throw Error("Invalid attempt id");
+  const dir = group + "/" + [command,cfg.mode,cfg.split,index,batchId||randomUUID()].join("-");
+  mkdirSync(dir,{recursive:true});
+  if(!batchId) writeFileSync(dir+"/attempt.json",JSON.stringify({index,mode:cfg.mode,split:cfg.split}),{flag:"wx"});
+  const checkpoint = group + "/harness.json";
+  const initial = !offline && cfg.mode!=="fixed" && existsSync(checkpoint)
+    ? JSON.parse(readFileSync(checkpoint,"utf8")) : undefined;
+  if (!offline && !learn && cfg.mode!=="fixed" && !initial) throw Error("Missing checkpoint "+checkpoint);
+  const notes = {TASK:restore(initial?.TASK),CTA:restore(initial?.CTA)};
+  console.log("Episode", dir);
+  const record = (e:object) => appendFileSync(dir + "/events.jsonl",JSON.stringify(e)+"\n");
+  record({index, split:cfg.split, mode:cfg.mode, task:cfg.TASK.id, cta:cfg.CTA?.id,
+    inputFiles:Object.fromEntries(Object.entries(notes).map(([k,v])=>[k,Object.keys(v.files)])), maxSteps:cfg.steps, maxCalls:Number.isFinite(cfg.calls)?cfg.calls:"unlimited"});
+  const history:View[]=[];
+  const budget={calls:0,tokens:0,limit:cfg.calls};
+  const agents = {
+    TASK:offline ? undefined : await mind("TASK",cfg,notes.TASK,dir,history,learn,budget,record),
+    CTA:!offline && cfg.CTA ? await mind("CTA",cfg,notes.CTA,dir,history,learn,budget,record) : undefined
+  };
+  let steps=0;
+  let reserve=learn ? (agents.CTA?2:1) : 0;
+  const left=()=>budget.limit-budget.calls-reserve;
+  const ask:Ask=(role,phase,input,frame,hold=0,update)=>agents[role]!.ask(phase,input,frame,left()-hold,update);
+  const flow={ask,critic:!!agents.CTA,log:record};
+  const child = spawn("python",["src/world.py",cfg.split,String(index),dir],
+    {stdio:["pipe","pipe","inherit"],detached:true});
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  const closed = new Promise(resolve => child.once("close",resolve));
+  const kill = () => {
+    if (child.pid && child.exitCode === null && !child.signalCode) {
+      try { process.kill(-child.pid,"SIGKILL"); } catch { /* already gone */ }
+    }
+  };
+  async function observe() {
+    const timer = setTimeout(kill,180000);
+    try {
+      const line = await lines.next();
+      if (line.done) throw Error("THOR exited or timed out before observation");
+      const state:State = JSON.parse(line.value);
+      record(state);
+      return state;
+    } finally {clearTimeout(timer);}
+  }
+  try {
+    let state = await observe();
+    console.log("Goal",state.instruction);
+    let previous="";
+    const view=():View=>({frame:state.frame,instruction:state.instruction,commands:state.commands,
+      held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
+    history.push(view());
+    const perStep=agents.CTA?3:2;
+    if(!offline && left()<(agents.CTA?6:3)) throw Error("Insufficient MAX_CALLS for planning and one step");
+    let globalPlan=offline?"":await plan(flow,view());
+    while(!state.won && steps<cfg.steps && (offline || left()>=perStep)) {
+      const before=state.frame;
+      const decision=offline?{action:"RotateRight",plan:globalPlan}:await choose(flow,view(),globalPlan);
+      globalPlan=decision.plan;
+      previous=decision.action;
+      child.stdin.write(JSON.stringify(previous)+"\n");
+      steps++;
+      state=await observe();
+      history.push(view());
+      record({before,...decision,after:state.frame,success:state.success,errorMessage:state.errorMessage,won:state.won});
+      if(offline) {
+        assert(state.success);
+        assert(!readFileSync(dir+"/"+before).equals(readFileSync(dir+"/"+state.frame)));
+      }
+    }
+    child.stdin.end();
+    if (learn) {
+      const updated=notes;
+      for(const role of ["TASK","CTA"] as const) {
+        if(!agents[role]) continue;
+        reserve--;
+        await ask(role,"reflect",{previous,plan:globalPlan,won:state.won,
+          success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
+        updated[role]=snapshot(role);
+        materialize(dir+"/"+role+"/next",updated[role]);
+      }
+      writeFileSync(dir+"/updated.json",JSON.stringify(updated,null,2));
+      writeFileSync(dir+"/checkpoint.tmp",JSON.stringify(updated,null,2));
+      renameSync(dir+"/checkpoint.tmp",checkpoint);
+    }
+    if (test) assert(steps > 0);
+    const summary = {elapsed_seconds:(performance.now()-started)/1000,game:state.game,steps,calls:budget.calls,tokens:budget.tokens,won:state.won};
+    record(summary);
+    console.log(summary);
+  } finally {
+    child.stdin.end();
+    const timer = setTimeout(kill,8000);
+    await closed;
+    clearTimeout(timer);
+    agents.TASK?.dispose();
+    agents.CTA?.dispose();
+  }
+}
+function handBack(path:string) {
+  const stat=lstatSync(path);
+  if(stat.isSymbolicLink()) return;
+  if(stat.isDirectory()) for(const name of readdirSync(path)) handBack(path+"/"+name);
+  if(stat.uid===0) chownSync(path,Number(process.env.HOST_UID),Number(process.env.HOST_GID));
+}
+try {
+  if(!test && cfg.swanMode==="online") {
+    const init=spawnSync("/opt/swan/bin/python",["src/metrics.py","runs/"+cfg.name,cfg.mode,cfg.swanProject,"prepare"],{stdio:"inherit"});
+    if(init.status!==0) throw Error("SwanLab run preparation failed");
+  }
+  for(let i=0;i<cfg.count;i++) {
+    try {
+      await episode(cfg.start+i);
+    } finally {
+      if(!test && cfg.swanMode!=="disabled") {
+        const result=spawnSync("/opt/swan/bin/python",["src/metrics.py","runs/"+cfg.name,cfg.mode,cfg.swanProject,cfg.swanMode],{stdio:"inherit"});
+        if(result.status!==0) console.warn("SwanLab update failed. Episode saved; next update will rebuild the dashboard.",result.error);
+      }
+    }
+  }
+} finally {
+  const root="runs/"+cfg.name;
+  if(process.env.HOST_UID && existsSync(root)) handBack(root);
+}

@@ -1,0 +1,73 @@
+import json, tempfile, os
+from pathlib import Path
+from metrics import publish,points
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp)/"fixture"
+    def add(split,index,game,won,mode="full"):
+        d=root/"full"/f"run-{mode}-{split}-{index}"
+        d.mkdir(parents=True)
+        marker=d/"attempt.json"
+        marker.write_text("{}")
+        os.utime(marker,(1700000000+index,1700000000+index))
+        rows=[dict(split=split,mode=mode,index=index,task="fixture",cta="fixture")]
+        if won is not None:
+            rows.extend([dict(after="1.png",success=True,dialogue=[{"advice":"change"}],correctionCandidate=True),
+                         dict(game=game,steps=1,calls=3,tokens=100,won=won)])
+        (d/"events.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+    add("train",0,"a",True)
+    add("train",1,"b",False)
+    add("train",2,"b",True)
+    add("train",3,"incomplete",None)
+    (root/"full/run-full-train-3/events.jsonl").open("ab").write(b'{"broken":')
+    early=root/"full/run-full-train-3-retry"
+    early.mkdir()
+    (early/"attempt.json").write_text("{}")
+    os.utime(early/"attempt.json",(1700000003.5,1700000003.5))
+    add("valid_seen",0,"a",False)
+    add("valid_unseen",0,"a",True)
+    add("valid_seen",1,"solo",True,"solo")
+    assert len(list(points(root,"solo")))==1
+    for i in range(2):
+        publish(root,"full","EmbodyRSI")
+        folder=root/"metrics/full/current"
+        rows=[json.loads(x) for x in (folder/"episodes.jsonl").read_text().splitlines()]
+        assert {k:[p["metrics"]["success_rate"] for p in rows if p["phase"]==k] for k in ["train","valid","test"]}=={"train":[1,0.5,2/3,0.5,0.4],"valid":[0],"test":[1]}
+        assert all(set(p["metrics"])=={"successes","success_rate"} for p in rows)
+        assert {phase:[(p["step"],p["metrics"]["successes"]) for p in rows if p["phase"]==phase]
+                for phase in ("train","valid","test")}=={"train":[(1,1),(2,1),(3,2),(4,2),(5,2)],"valid":[(1,0)],"test":[(1,1)]}
+        assert len(list((folder/"swanlog").glob("run-*")))==3
+    print("PASS local SwanLab, split separation, retries counted individually, interrupted episode, solo isolation, rebuild")
+
+    import re, swanlab
+    from cloud import sync
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    sdk=Mock()
+    sdk.Settings=swanlab.Settings
+    ids=[]
+    def init(**kw):
+        assert kw["project"]=="embodyrsi" and kw["resume"]=="allow"
+        assert kw["id"]==kw["experiment_name"] and re.fullmatch(r"[0-9]{14}_full",kw["id"])
+        assert swanlab.Settings(run={"id":kw["id"],"resume":"allow"}).run.id==kw["id"]
+        ids.append(kw["id"])
+        return SimpleNamespace(id=kw["id"])
+    sdk.init.side_effect=init
+    def push(): sync(root,"full","embodyrsi",sdk=sdk)
+    sync(root,"full","embodyrsi",prepare=True)
+    push()
+    assert sdk.log.call_count==7
+    push()
+    assert sdk.log.call_count==7
+    add("train",4,"new",True)
+    push()
+    assert sdk.log.call_count==8 and ids[0]==ids[1]
+    assert sdk.log.call_args.kwargs["step"]==6
+    assert sdk.log.call_args.args[0]["train/success_rate"]==0.5
+    assert sdk.log.call_args.args[0]["train/successes"]==3
+    calls=sdk.log.call_args_list
+    for phase,steps in {"train":[1,2,3,4,5,6],"valid":[1],"test":[1]}.items():
+        group=[c for c in calls if phase+"/successes" in c.args[0]]
+        assert [c.kwargs["step"] for c in group]==steps
+        assert all(set(c.args[0])=={phase+"/successes",phase+"/success_rate"} for c in group)
+    print("PASS six metrics only, per-phase task count on x axis")
+    print("PASS SwanLab online settings, run ID reuse, split counters and incremental upload (mock transport)")

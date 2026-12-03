@@ -1,0 +1,79 @@
+# EmbodyRSI · 两个 Pi Coding Agent 与 ALFWorld 3D
+
+在 A6000 执行
+
+    cd /home/zqj/embodyrsi
+    ./run.sh check       # TypeScript
+    ./run.sh test        # 断网协议、工具和 Skill 加载测试
+    ./run.sh offline     # 断网真实 Unity 右转并比较 RGB
+    ./run.sh smoke       # 使用实际 vLLM 跑两步，独立 test-* 目录
+    ./run.sh run         # 按 .env 运行
+
+## 角色和交互
+
+每回合各自调用 Pi Coding Agent SDK 0.73.1 的 createAgentSession。会话、提示、记忆、辅助代码和技能互相独立。两个实例串行访问同一个三维机器人。只有调度器能把 Task 最终确定的合法动作交给 Python 环境。
+
+1. Task 查看首帧和任务，提出全局计划。CTA 审查，Task 可以根据建议修改。最终计划进入后续动作提示。
+2. full 模式下，初始计划和每步动作各交给 CTA 审查一次。独立 PASS 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
+3. 训练回合结束后各自决定是否更新工作区。记忆和工具可按需修改。两者完成后原子替换组内 harness.json。评估允许回合内临时记忆，禁止创建持久工具，不写回训练检查点。模型权重保持不变。
+
+## 三维动作工具与超时
+
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。11 个已注册工具中，每轮只向模型提供当前可用的动作和目标编号。MoveAhead、RotateLeft、RotateRight、LookUp、LookDown 无必填参数。PutObject 需要 receptacleId，PickupObject、OpenObject、CloseObject、ToggleObjectOn、ToggleObjectOff 需要 objectId。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
+
+工具返回仅确认提交提议。调度器完成审查后只执行一次最终动作。下一轮观测和 events.jsonl 中的 success、errorMessage 才表示环境结果，附带更新后的 RGB。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
+
+Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 180 秒等待限制。传输层和推理服务仍可能报告异常或超时。之前实验的 snapshot 是历史代码副本，旧版恢复脚本不会自动使用本次修改。
+
+## 可编辑提示与工具
+
+- prompts/task/system.md 和 prompts/cta/system.md 定义角色。同目录其他 Markdown 控制规划、审查、决策和反思。修改后重新启动，不需要重建镜像。
+- history 支持按观察序号回看计划、每轮建议、原提议、最终执行、变化及结果。inspect_scene 取对应 RGB 和当时可用动作。
+- 两个角色都使用 Pi 自带的 read、write、edit、bash、grep、find、ls。每次调用由容器中的受信任调度器启动对应角色的 chroot 子进程，降权至独立 UID，使用 seccomp 禁用网络 socket。两个根目录独立，工作目录为 /work。可运行 Python、Node.js 和 TypeScript。只有调度器访问 vLLM 和环境。工具子进程不加载 .env、项目目录、数据集或对方目录。
+- 训练时每个角色可自行维护 AGENTS.md、记忆、多个 skills/<名称>/SKILL.md 和脚本。下一回合注入 AGENTS.md 和技能路径，由模型按需 read。禁止自动执行工作区扩展。initial、next 为可读快照。harness.json 使用 base64 保存普通文件，跳过链接和特殊文件，单文件写入上限 16 MiB，每角色检查点上限 64 MiB。评估时允许临时修改，结束后丢弃。旧版 QuickJS 函数体仅迁移为源码，需改写为独立脚本才能运行。
+- 用 ./batch.sh 新实验名 启动 40 个 full 训练任务，每次独立启动容器并加载上一成功写入的检查点。固定镜像和源码副本，按序号 0 到 39，50 步、模型调用不限、单次审查。status.log 标记进程结束或错误，连续三次运行异常时停止。END 不代表环境任务成功，任务成功以 events.jsonl 末行 won 为准。
+
+## 配置与结果
+
+- 正式运行、smoke 和 offline 强制读取根目录 .env。TASK 和 CTA 的 MODEL、BASE_URL、API_KEY、THINKING 分别设置。默认均为 Qwen/Qwen3.5-9B 和 http://localhost:8000/v1，密钥为空。Pi 以 EMPTY 作 SDK 占位值。THINKING 对应 vLLM 的 enable_thinking，其他服务可删掉这行。需要支持流式 Chat Completions、图片和工具调用。
+- MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。更换独立实验请换 EXPERIMENT，不要并发写同一组。
+- 官方任务路径排序后用种子 42 打乱，排除切片和移动容器。START 从 0 开始，连续跑 EPISODES 个任务，重新运行需自行调整 START。使用官方目标判定。可交互动作借助可见物体类别、编号和属性，属于带交互提示的视觉实验。
+- Task 和 CTA 的常规推理请求均省略 max_tokens 和 max_completion_tokens，由 vLLM 在完成多模态输入分词后按上下文剩余空间及服务端限制分配生成额度。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
+- MAX_STEPS 控制环境步数，MAX_CALLS 控制两者合计模型轮数，包含工具续答和反思。MAX_CALLS=unlimited 同时取消回合和单次提示的模型调用次数限制。配置正整数时单次提示最多 4 次调用，最后一次要求直接回答。当前默认每任务最多 50 步，模型调用不限次。两个 Pi 会话各自开启原生自动压缩。32,768 token 窗口下，超过 24,576 tokens 时触发，目标保留最近约 8,192 tokens 的原文，更早的历史生成摘要。原始消息和图片保存在各自的 sessions/，可用工具回查。events.jsonl 分角色保存 compaction_start、compaction_end，成功时 result.summary 是摘要。Pi 内部摘要请求独立于常规 Agent 调用，未计入 MAX_CALLS 和汇总 tokens。各组实际 token 数可能不同。
+- runs/实验名/组名/ 中每次运行独立保存 PNG、events.jsonl 和训练更新。correctionCandidate 仅标识干预后原本合法的动作发生变化，不代表纠错有效。won 是目标是否达成。smoke 使用 full、train、2 步和 32 次调用上限，不覆盖正式策略。
+
+## 环境和迁移
+
+源码、prompts 和 .env 挂载只读，runs 可写。docker/ 保存依赖清单、构建材料和归档，Docker 系统管理实际镜像层。镜像含 Python 3.11、Node 22、TypeScript、Pi Coding Agent、QuickJS、ALFWorld 0.4.2、AI2-THOR 2.1.0、Unity、场景、Xvfb 和 Mesa。采用 CPU 软件渲染。正式运行和 smoke 通过 Linux host 网络调用已有 vLLM 服务。
+
+将 docker/embodyrsi-swan.tar 和同名 .sha256、run.sh、code/、prompts/、.env.example 按原目录迁移到 Linux x86_64 Docker 主机。需要续跑则复制 runs/。在项目根目录执行
+
+    cp -n .env.example .env
+    chmod 600 .env
+    ./run.sh load
+    ./run.sh test
+    ./run.sh offline
+
+另行配置可达的视觉模型服务再执行 smoke。镜像不含项目源码、模型权重、推理服务、密钥或实验输出。重新构建需 docker/ 下的构建文件，运行 ./run.sh build 和 ./run.sh save。旧版归档 embodyrsi-thor.tar 不含新版 SDK。
+
+## SwanLab 本地看板
+
+镜像内 /opt/swan 为独立 Python 环境，含 SwanLab 0.10.6 和 dashboard。根目录 .env 中 SWANLAB_MODE=local 默认开启本地记录，disabled 关闭自动记录，SWANLAB_PROJECT=EmbodyRSI。正式 run 每个正常结束的任务后从轨迹重建本地曲线。记录失败不影响已保存的任务，下次会重建。smoke、offline 不计入。
+
+    ./run.sh metrics-test
+    ./run.sh metrics EXPERIMENT_NAME full
+    ./run.sh dashboard EXPERIMENT_NAME full
+
+metrics 可从已有轨迹重建，第四个参数可指定项目名。dashboard 只绑定服务器回环地址 5092。通过 SSH 本地端口转发查看。若已打开的看板仍显示旧快照，可重启 dashboard。当前明细位于 runs/<实验名>/metrics/<模式>/current/episodes.jsonl。每次发布替换派生快照，原始事件文件保留。
+
+train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见场景代理评估，并非官方测试集。SPLIT 仍用原始名称。只记录实际执行的划分，批处理仍只跑训练。各实验、模式、划分独立，按启动顺序统计。每次启动都计入分母，包括成功、失败、超步数、中断、异常退出和重试。仅将环境确认 won=true 的任务计入分子。未启动的排队任务不计。比较多个训练检查点时请使用独立实验目录。
+
+每组只有 successes（累计成功任务数）和 success_rate（累计成功任务数除以已启动任务次数，范围 0 到 1）。横轴 step 是该组累计启动的任务次数，从 1 开始。train、valid、test 各自计数。原始轨迹留在本地。命令中的 EXPERIMENT_NAME 请换成实际实验目录名。
+
+## SwanLab 云端运行
+
+在 .env 设置 SWANLAB_MODE=online 和 SWANLAB_PROJECT=embodyrsi。密钥单独存于项目根目录 .secrets/swanlab.key，目录权限 700，文件权限 600。迁移到新主机时需单独配置。批处理将密钥文件只读挂载给容器，不复制进快照。local 和 disabled 不使用密钥。
+
+正式实验启动时按北京时间生成 YYYYMMDDHHMMSS_模式，同时用作云端 ID 和显示名。每个实验目录的每种模式在 metrics/<模式>/cloud.json 保存 ID 和已提交进度。续跑使用相同 ID 和 resume=allow，新实验请使用新目录名。train、valid、test 共享该模式的 run，按独立指标前缀和各自的完成数绘制。云端上报在每个任务结束后进行，同时保留本地记录。连接异常时下次从尚未提交的位置重试。smoke、offline、metrics-test 和 metrics 命令不会上传。
+
+批处理在容器启动前登记任务。每个任务退出时发布指标。如果整个进程被强制终止，下次同步会补记。若已停止且不打算续跑，可执行 ./run.sh metrics-sync EXPERIMENT_NAME full 补传。仅在任务停止后手动补传，避免把正在执行的任务提前记为未成功。

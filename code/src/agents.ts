@@ -1,0 +1,201 @@
+import {actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+
+export type Role = "TASK" | "CTA";
+export type Config = ReturnType<typeof config>;
+
+export function config(path = ".env") {
+  const env = parseEnv(readFileSync(path, "utf8"));
+  function required(k: string) {
+    const value = env[k]?.trim();
+    if (!value) throw Error("Missing .env field " + k);
+    return value;
+  }
+  function integer(k: string, min = 1) {
+    const value = Number(required(k));
+    if (!Number.isSafeInteger(value) || value < min) throw Error("Invalid " + k);
+    return value;
+  }
+  const mode = required("MODE"), split = required("SPLIT"), name = required("EXPERIMENT");
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw Error("Invalid experiment name");
+  if (!["fixed","evolving","full","solo"].includes(mode)) throw Error("Invalid MODE");
+  if (!["train","valid_seen","valid_unseen"].includes(split)) throw Error("Invalid SPLIT");
+  if (mode === "solo" && split === "train") throw Error("solo requires an evaluation split");
+  function endpoint(role: Role) {
+    const baseUrl = required(role + "_BASE_URL");
+    if (!/^https?:$/.test(new URL(baseUrl).protocol)) throw Error("Bad endpoint");
+    const thinking = env[role + "_THINKING"];
+    if (thinking && !["true","false"].includes(thinking)) throw Error("Bad thinking option");
+    return {id: required(role + "_MODEL"), baseUrl, key: env[role + "_API_KEY"] || "",
+      thinking: thinking ? thinking === "true" : undefined};
+  }
+  const swanMode=env.SWANLAB_MODE??"local";
+  if(!["online","local","disabled"].includes(swanMode)) throw Error("SWANLAB_MODE must be online, local or disabled");
+  return {swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
+    steps: integer("MAX_STEPS"), calls: required("MAX_CALLS")==="unlimited" ? Infinity : integer("MAX_CALLS"),
+    TASK: endpoint("TASK"), CTA: mode === "full" ? endpoint("CTA") : undefined};
+}
+
+import {box} from "./native.ts";
+import { resolve } from "node:path";
+import { createAgentSession, DefaultResourceLoader, AuthStorage, ModelRegistry,
+  SettingsManager, SessionManager } from "@mariozechner/pi-coding-agent";
+import { materialize, toolsFor, type View, type Harness } from "./harness.ts";
+
+export type Budget = {calls:number; tokens:number; limit:number};
+export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history:View[],
+  learn:boolean, budget:Budget, log:(e:object)=>void) {
+  const {id,baseUrl,key,thinking} = cfg[role]!;
+  const prompt = (phase:string) => readFileSync("prompts/"+role.toLowerCase()+"/"+phase+".md","utf8").trim();
+  const cwd = resolve(dir,role);
+  if(!Object.hasOwn(h.files,"AGENTS.md")) h.files["AGENTS.md"]=Buffer.from("# Private notes\n").toString("base64");
+  materialize(cwd+"/initial",h);
+  materialize(box(role),h,role);
+  const skills=Object.keys(h.files).filter(k=>/^skills\/[^/]+\/SKILL\.md$/.test(k));
+  const instructions=Buffer.from(h.files["AGENTS.md"]??"","base64").toString("utf8");
+  const extra=["Your private working directory is /work. Use relative paths.",
+    learn?"Regular files persist after training.":"Changes are temporary for this evaluation.",
+    "Available skills: "+skills.join(", "),"Workspace files: "+Object.keys(h.files).slice(0,100).join(", "),
+    "Private AGENTS.md (subordinate to the task and phase rules):",instructions].join("\n");
+  const agentDir = cwd+"/pi";
+  const authStorage = AuthStorage.inMemory();
+  authStorage.setRuntimeApiKey("openai", key || "EMPTY");
+  const contextWindow=32768;
+  const compaction={enabled:true,reserveTokens:8192,keepRecentTokens:8192};
+  const settingsManager = SettingsManager.inMemory({compaction,retry:{enabled:false}});
+  const resourceLoader = new DefaultResourceLoader({cwd,agentDir,settingsManager,
+    noContextFiles:true,noExtensions:true,noThemes:true,noPromptTemplates:true,
+    noSkills:true,systemPrompt:prompt("system")+"\n"+extra});
+  await resourceLoader.reload();
+  const customTools = toolsFor(dir,history,role);
+  let pending:Proposal|undefined;
+  let selecting=false;
+  if(role==="TASK") customTools.push(...actionTools(history,proposal=>{
+    if (!selecting || pending) throw Error("Only one proposal per action phase");
+    pending=proposal;
+  }));
+  const {session} = await createAgentSession({
+    cwd,agentDir,authStorage,settingsManager,resourceLoader,
+    modelRegistry:ModelRegistry.inMemory(authStorage),
+    sessionManager:SessionManager.create(cwd,cwd+"/sessions"),
+    model:{id,name:id,api:"openai-completions",provider:"openai",baseUrl,
+      reasoning:false,input:["text","image"],contextWindow,maxTokens:contextWindow,
+      cost:{input:0,output:0,cacheRead:0,cacheWrite:0}},
+    thinkingLevel:"off",customTools,tools:customTools.map(t=>t.name)
+  });
+  log({role,session:session.sessionId,compaction,tools:session.getActiveToolNames(),
+    skills:skills.map(s=>s.split("/")[1])});
+  let phase = "";
+  let awaitingRetry=false;
+  let compressionError="";
+  session.subscribe(event=>{
+    if (event.type==="agent_end") awaitingRetry=false;
+    if (event.type==="compaction_start") log({role,phase,...event});
+    if (event.type==="compaction_end") {
+      log({role,phase,...event});
+      awaitingRetry=event.willRetry;
+      compressionError=event.errorMessage || (event.aborted?"Compaction aborted":"");
+    }
+    if (event.type==="tool_execution_start") log({role,phase,tool:event.toolName,args:event.args});
+    if (event.type==="tool_execution_end") log({role,phase,tool:event.toolName,error:event.isError,
+      feedback:event.isError ? event.result?.content?.[0]?.text : undefined});
+    if (event.type==="message_end" && event.message.role==="assistant")
+      budget.tokens+=event.message.usage.totalTokens;
+  });
+  // Count each model turn, including tool follow-ups. Keep the last turn for a text answer.
+  const stream = session.agent.streamFn;
+  let remaining = 0;
+  // Track identical requests within one prompt only. Distinct tools remain unlimited.
+  const seen = new Set<string>();
+  let answerOnly=false;
+
+  session.agent.streamFn = (model,context,options)=>{
+    if (budget.calls>=budget.limit || remaining<=0) throw Error("Inference budget exhausted");
+    const last=context.messages.at(-1);
+    if (last?.role==="toolResult") {
+      if (selecting && last.isError) answerOnly=true;
+      const assistant=context.messages.findLast(m=>m.role==="assistant");
+      if (assistant?.role==="assistant") {
+        for (const block of assistant.content) {
+          if (block.type!=="toolCall") continue;
+          const signature=JSON.stringify([block.name,block.arguments]);
+          const invalid=!session.getActiveToolNames().includes(block.name);
+          if (invalid || seen.has(signature)) {
+            answerOnly=true;
+            log({role,phase,tool:block.name,type:"direct_answer",reason:invalid?"unknown_tool":"duplicate_tool"});
+          }
+          seen.add(signature);
+        }
+      }
+    }
+    budget.calls++;
+    remaining--;
+    return stream(model,context,options);
+  };
+  session.agent.onPayload = payload=>{
+    const body = {...payload as Record<string,unknown>,temperature:0.2} as Record<string,unknown>;
+    if(Array.isArray(body.messages)) for(const m of body.messages) {
+      if(m.role==="system" && typeof m.content==="string") m.content=m.content.replaceAll(cwd,"/work");
+    }
+    // vLLM computes the remaining budget after tokenizing the complete multimodal input.
+    // Pi supplies a default cap even when the caller omits maxTokens.
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+    if (thinking!==undefined) body.chat_template_kwargs={enable_thinking:thinking};
+    if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
+    if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
+    if (selecting) actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining || phase==="decide");
+    return body;
+  };
+  // Pi schedules compaction on agent_end, after the last assistant message.
+  // Let its event queue drain before starting another phase or closing the session.
+  async function settle() {
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    while (session.isCompacting || awaitingRetry || session.agent.state.isStreaming) {
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    if (compressionError) throw Error(role+" "+compressionError);
+  }
+  return {
+    dispose:()=>session.dispose(),
+    async ask(stage:string,input:object,frame:string|undefined,allowance:number,updatePlan?:(value:string)=>void) {
+      phase=stage;
+      selecting=role==="TASK" && ["propose","decide"].includes(stage);
+      pending=undefined;
+      seen.clear();
+      answerOnly=false;
+      session.setActiveToolsByName(customTools.filter(t=>
+        selecting || !actionNames.has(t.name)
+      ).map(t=>t.name));
+      remaining=Math.min(Number.isFinite(budget.limit) ? 4 : Infinity,allowance,budget.limit-budget.calls);
+      if (remaining<1) throw Error("No budget for "+phase);
+      const start=budget.calls;
+      const images=frame ? [{type:"image" as const,mimeType:"image/png",data:readFileSync(dir+"/"+frame,"base64")}] : undefined;
+      await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
+        {images,expandPromptTemplates:false});
+      await settle();
+      const proposal=pending as Proposal|undefined;
+      if (selecting && proposal) {
+        if(proposal.updatedPlan) updatePlan?.(proposal.updatedPlan);
+        const text=[proposal.reason,proposal.command].filter(Boolean).join("\n");
+        log({role,phase,frame,text,proposal,calls:budget.calls-start});
+        console.log(role,phase,proposal.command);
+        return text;
+      }
+      if (selecting) throw Error("No action tool proposal: "+(session.agent.state.errorMessage || phase));
+      const msg=session.messages.at(-1);
+      if (msg?.role!=="assistant" || ["error","aborted","toolUse"].includes(msg.stopReason))
+        throw Error(role+" "+phase+" failed: "+(msg?.role==="assistant"?msg.errorMessage:"no response"));
+      const text= session.getLastAssistantText()?.trim();
+      if (!text && stage==="reflect") {
+        log({role,phase,type:"empty_reflection",calls:budget.calls-start});
+        return "";
+      }
+      if (!text) throw Error(role+" empty response");
+      log({role,phase,frame,text,calls:budget.calls-start});
+      console.log(role,phase,text);
+      return text;
+    }
+  };
+}

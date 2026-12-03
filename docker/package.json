@@ -1,0 +1,14 @@
+{
+ "name": "embodyrsi",
+ "private": true,
+ "type": "module",
+ "dependencies": {
+  "@mariozechner/pi-agent-core": "0.73.1",
+  "@mariozechner/pi-ai": "0.73.1",
+  "@mariozechner/pi-coding-agent": "0.73.1",
+  "@types/node": "22.15.30",
+  "quickjs-emscripten": "0.31.0",
+  "typebox": "1.4.7",
+  "typescript": "5.8.3"
+ }
+}
