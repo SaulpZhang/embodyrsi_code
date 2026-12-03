@@ -36,3 +36,12 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# Local datasets, model weights and image exports outside docker/assets
+/data/
+/datasets/
+/alfworld_data/
+*.zip
+*.oci
+*.safetensors
+*.gguf
