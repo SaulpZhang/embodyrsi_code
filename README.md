@@ -89,3 +89,11 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 新启动的任务按角色保存到任务目录下的 TASK/completions/ 或 CTA/completions/。每次 HTTP 调用一个编号 JSON，包括压缩、工具调用和重试。先看 phase、frame 和 status，再看 request.messages、request.tools、response.choices[0].message、finish_reason 和 response.usage。请求发出前先落盘，pending 表示仍在运行或被中断。回复从流式增量合并，服务没有返回的推理和用量无法补齐。图片在同目录的 images/ 下按内容去重，image_url.url 为相对路径，回放前需恢复为 data URL。不会保存 HTTP 请求头。消息正文可能含有敏感内容，请勿公开 runs/。
 
 旧实验可以在项目根目录执行 python3 code/src/export_chat.py runs/实验名/fixed 。脚本将已可读的 Pi 会话转换为每角色 chat-*.json，包含 messages 及压缩记录。它是历史对话视图，无法还原每次调用的最终请求和工具参数表。运行中的容器可能暂时独占会话目录，可在任务结束后再次执行。
+
+### ALFWorld 0.4.2 交互适配
+
+模型看到和选择的仍是 OracleAgent 的原生候选命令。执行前，oracle_adapter.py 将 move <物体> to <容器> 转成解析器支持的 put <物体> in/on <容器>，保留两个实例编号。原生控制器有时会列出距离过远的灯具。use 只对已观察到且被选中的灯具尝试靠近，最多探查 12 个场景网格位置。放置仅在 THOR 返回 No valid positions 时尝试同一容器附近的合法站位（两个俯视角、四个朝向，每组至多三个位置），不替换物品或容器。失败时尝试恢复原站位并返回错误。自动站位属于高层控制器的一部分，一个高层动作仍计一步。所有成功判定均取自 THOR。对照实验应使用相同的适配版本。
+
+在项目目录运行适配测试
+
+    docker run --rm --network none --entrypoint python -v "$PWD/code/src:/app/src:ro" embodyrsi:oracle src/oracle_adapter_test.py

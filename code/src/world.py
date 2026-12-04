@@ -14,6 +14,7 @@ import cv2
 import alfworld
 from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
+from oracle_adapter import execute
 
 
 def thread_failure(args):
@@ -67,11 +68,8 @@ def run(split, index, out):
             action = json.loads(line)
             if action not in options:
                 raise ValueError(f"Invalid ALFWorld command: {action}")
-            before = env.last_event
-            feedback = controller.step(action)
-            event = env.last_event
-            success = bool(feedback) and feedback.strip() != "Nothing happens."
-            error = "" if success else ((event.metadata.get("errorMessage") if event is not before else "") or feedback or "No controller feedback")
+            feedback, error = execute(controller, action)
+            success = not error
             step += 1
     finally:
         env.stop()
