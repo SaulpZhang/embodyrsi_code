@@ -51,10 +51,22 @@ def export(session):
                     "function":{"name":part["name"],"arguments":json.dumps(part["arguments"],ensure_ascii=False)}})
         out["content"] = parts[0]["text"] if len(parts)==1 and parts[0]["type"]=="text" else parts or None
         messages.append(out)
-    path = role / ("chat-"+session.stem+".json")
+    template = episode.parent.parent / "trajectory-template.json"
+    if template.exists() and role.name == "TASK" and episode.parent.name == "fixed":
+        path = role / "trajectory.json"
+        if (role / "completions").exists():
+            return  # never overwrite a natively recorded transcript
+        if len(list(session.parent.glob("*.jsonl"))) != 1:
+            raise ValueError("Expected one Pi session per task")
+        doc = json.loads(template.read_text())
+        assert list(doc) == ["tools", "messages"] and len(doc["messages"]) == 1
+        assert doc["messages"][0]["role"] == "system"
+        doc["messages"].extend(messages)
+    else:
+        path = role / ("chat-"+session.stem+".json")
+        doc = dict(source="pi_session_reconstructed",messages=messages,compactions=summaries)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(dict(source="pi_session_reconstructed",messages=messages,
-                                   compactions=summaries),ensure_ascii=False,indent=2)+"\n")
+    tmp.write_text(json.dumps(doc,ensure_ascii=False,indent=2)+"\n")
     tmp.replace(path)
     print(episode.name,role.name,len(messages))
 

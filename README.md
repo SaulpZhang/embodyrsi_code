@@ -78,6 +78,12 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 批处理在容器启动前登记任务。每个任务退出时发布指标。如果整个进程被强制终止，下次同步会补记。若已停止且不打算续跑，可执行 ./run.sh metrics-sync EXPERIMENT_NAME full 补传。仅在任务停止后手动补传，避免把正在执行的任务提前记为未成功。
 
+## 完整对话轨迹
+
+每个任务的 TASK/trajectory.json 和 CTA/trajectory.json 分别保存该角色的一条连续轨迹。只创建实际启用的角色。顶层 tools 为完整函数定义，messages 从 system 开始，按发生顺序保存 user、assistant、tool。每轮可选环境命令见 user 中的 commands。图片路径相对于 JSON 文件。上下文压缩不会删除旧轮次，压缩请求和实际每次下发的工具子集可在 completions/ 里查看。每次 Pi 结束一轮推理和关闭会话时原子更新。
+
+旧版 Fixed 实验若在实验目录提供由相同版本的 Pi、提示词和工具构造的 trajectory-template.json（tools 和仅含 system 的 messages），export_chat.py 会按该模板还原 TASK/trajectory.json。系统提示与工具是重建值，历史会话中的原始消息保留。无模板时仍输出 chat-*.json。
+
 ## Chat Completions 轨迹
 
 新启动的任务按角色保存到任务目录下的 TASK/completions/ 或 CTA/completions/。每次 HTTP 调用一个编号 JSON，包括压缩、工具调用和重试。先看 phase、frame 和 status，再看 request.messages、request.tools、response.choices[0].message、finish_reason 和 response.usage。请求发出前先落盘，pending 表示仍在运行或被中断。回复从流式增量合并，服务没有返回的推理和用量无法补齐。图片在同目录的 images/ 下按内容去重，image_url.url 为相对路径，回放前需恢复为 data URL。不会保存 HTTP 请求头。消息正文可能含有敏感内容，请勿公开 runs/。

@@ -1,3 +1,4 @@
+import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
 import {actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
 import { readFileSync } from "node:fs";
@@ -95,11 +96,19 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   log({role,session:session.sessionId,sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
     skills:skills.map(s=>s.split("/")[1])});
 
+  const transcript=trajectory(cwd,session.systemPrompt,customTools);
+  function flushTranscript(){
+    try{transcript.save();}catch(e){console.warn("Trajectory save failed",e);}
+  }
+  flushTranscript();
   let awaitingRetry=false;
   let compressionError="";
   let truncated=false;
   session.subscribe(event=>{
-    if (event.type==="agent_end") awaitingRetry=false;
+    if (event.type==="message_end") {
+      try{transcript.add(event.message);}catch(e){console.warn("Trajectory message failed",e);}
+    }
+    if (event.type==="agent_end") {awaitingRetry=false;flushTranscript();}
     if (event.type==="compaction_start") {compacting=true; log({role,phase,...event});}
     if (event.type==="compaction_end") {
       compacting=false;
@@ -171,7 +180,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (compressionError) throw Error(role+" "+compressionError);
   }
   return {
-    dispose:()=>{session.dispose();return trace.close();},
+    dispose:()=>{flushTranscript();session.dispose();return trace.close();},
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,updatePlan?:(value:string)=>void) {
       phase=stage;
       truncated=false;

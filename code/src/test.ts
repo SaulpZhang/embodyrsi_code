@@ -157,6 +157,9 @@ try {
     } finally {await bot.dispose();}
   }
   for(const role of ["TASK","CTA"]){
+    const chat=JSON.parse(readFileSync(root+"/compact/"+role+"/trajectory.json","utf8"));
+    assert.equal(chat.messages.filter((m:any)=>m.role==="user").length,11);
+    assert.equal(chat.messages.filter((m:any)=>m.role==="assistant").length,11);
     const path=root+"/compact/"+role+"/completions/";
     const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert(calls.some(c=>c.phase==="compaction" && c.response.choices[0].message.content==="SUMMARY_MARKER"));
@@ -197,6 +200,16 @@ try {
     console.log("PASS single CTA review, same Pi context, action revision and dynamic plan propagation");
   } finally {await bots.TASK.dispose();await bots.CTA.dispose();}
   for(const role of ["TASK","CTA"]) {
+    const chat=JSON.parse(readFileSync(root+"/single/"+role+"/trajectory.json","utf8"));
+    assert.deepEqual(Object.keys(chat),["tools","messages"]);
+    assert.equal(chat.messages[0].role,"system");
+    assert.equal(chat.messages.filter((m:any)=>m.role==="assistant").length,role==="TASK"?4:2);
+    assert.equal(chat.tools.some((t:any)=>t.function.name==="alfworld_action"),role==="TASK");
+    if(role==="TASK"){
+      const ids=chat.messages.flatMap((m:any)=>m.tool_calls?.map((c:any)=>c.id)??[]);
+      assert.equal(ids.length,4);
+      assert.deepEqual(ids,chat.messages.filter((m:any)=>m.role==="tool").map((m:any)=>m.tool_call_id));
+    }
     const path=root+"/single/"+role+"/completions/";
     const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert.equal(calls.length,role==="TASK"?4:2);
