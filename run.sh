@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-image=embodyrsi:swan
-archive=docker/embodyrsi-swan.tar
+image=embodyrsi:oracle
+archive=docker/embodyrsi-oracle.tar
 case "${1:-run}" in
- build) bash docker/fetch.sh; exec docker build --network host -t "$image" docker ;;
+ build) bash docker/fetch.sh; docker build --network host -t embodyrsi:swan docker && docker build --network host -t "$image" - < docker/Dockerfile.oracle ;;
  save) docker save -o "$archive.tmp" "$image"; mv "$archive.tmp" "$archive"; sha256sum "$archive" > "$archive.sha256"; exit ;;
  load) sha256sum -c "$archive.sha256"; exec docker load -i "$archive" ;;
  test) exec docker run --rm --security-opt=no-new-privileges --device /dev/null:/opt/boxes/TASK/dev/null:rw --device /dev/null:/opt/boxes/CTA/dev/null:rw --network none --pull=never --entrypoint node -v "$PWD/code/src:/app/src:ro" -v "$PWD/prompts:/app/prompts:ro" "$image" --experimental-strip-types src/test.ts ;;

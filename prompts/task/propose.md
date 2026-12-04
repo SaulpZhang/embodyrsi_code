@@ -1,1 +1,1 @@
-Choose exactly one available robot action by calling its tool. Include your brief rationale in reason. Copy the exact instance label from commands. A tool submits a proposal, not an executed move. Use auxiliary tools only if needed before proposing.
+Choose exactly one available robot action by calling its tool. Include your brief rationale in reason. Pass one complete entry from commands to alfworld_action in the command field. A tool submits a proposal, not an executed move. Use auxiliary tools only if needed before proposing.

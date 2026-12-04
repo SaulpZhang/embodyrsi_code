@@ -5,7 +5,7 @@
     cd /home/zqj/embodyrsi
     ./run.sh check       # TypeScript
     ./run.sh test        # 断网协议、工具和 Skill 加载测试
-    ./run.sh offline     # 断网真实 Unity 右转并比较 RGB
+    ./run.sh offline     # 断网真实 Unity 高层导航并比较 RGB
     ./run.sh smoke       # 使用实际 vLLM 跑两步，独立 test-* 目录
     ./run.sh run         # 按 .env 运行
 
@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。11 个已注册工具中，每轮只向模型提供当前可用的动作和目标编号。MoveAhead、RotateLeft、RotateRight、LookUp、LookDown 无必填参数。PutObject 需要 receptacleId，PickupObject、OpenObject、CloseObject、ToggleObjectOn、ToggleObjectOff 需要 objectId。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。Pi 工具 alfworld_action 的 command 枚举逐步取自 ALFWorld OracleAgent.get_admissible_commands()。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
 
 工具返回仅确认提交提议。调度器完成审查后只执行一次最终动作。下一轮观测和 events.jsonl 中的 success、errorMessage 才表示环境结果，附带更新后的 RGB。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
 
@@ -38,7 +38,7 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 - 正式运行、smoke 和 offline 强制读取根目录 .env。TASK 和 CTA 的 MODEL、BASE_URL、API_KEY、THINKING 分别设置。默认均为 Qwen/Qwen3.5-9B 和 http://localhost:8000/v1，密钥为空。Pi 以 EMPTY 作 SDK 占位值。THINKING 对应 vLLM 的 enable_thinking，其他服务可删掉这行。需要支持流式 Chat Completions、图片和工具调用。
 - MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。更换独立实验请换 EXPERIMENT，不要并发写同一组。
 - 官方任务路径排序后用种子 42 打乱，排除切片和移动容器。START 从 0 开始，连续跑 EPISODES 个任务，重新运行需自行调整 START。使用官方目标判定。可交互动作借助可见物体类别、编号和属性，属于带交互提示的视觉实验。
-- Task 和 CTA 的常规推理请求均省略 max_tokens 和 max_completion_tokens，由 vLLM 在完成多模态输入分词后按上下文剩余空间及服务端限制分配生成额度。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
+- Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供当前合法动作。空白的规划或审查也会仅用文本重试一次。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
 - MAX_STEPS 控制环境步数，MAX_CALLS 控制两者合计模型轮数，包含工具续答和反思。MAX_CALLS=unlimited 同时取消回合和单次提示的模型调用次数限制。配置正整数时单次提示最多 4 次调用，最后一次要求直接回答。当前默认每任务最多 50 步，模型调用不限次。两个 Pi 会话各自开启原生自动压缩。32,768 token 窗口下，超过 24,576 tokens 时触发，目标保留最近约 8,192 tokens 的原文，更早的历史生成摘要。原始消息和图片保存在各自的 sessions/，可用工具回查。events.jsonl 分角色保存 compaction_start、compaction_end，成功时 result.summary 是摘要。Pi 内部摘要请求独立于常规 Agent 调用，未计入 MAX_CALLS 和汇总 tokens。各组实际 token 数可能不同。
 - runs/实验名/组名/ 中每次运行独立保存 PNG、events.jsonl 和训练更新。correctionCandidate 仅标识干预后原本合法的动作发生变化，不代表纠错有效。won 是目标是否达成。smoke 使用 full、train、2 步和 32 次调用上限，不覆盖正式策略。
 
@@ -46,7 +46,7 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 
 源码、prompts 和 .env 挂载只读，runs 可写。docker/ 保存依赖清单、构建材料和归档，Docker 系统管理实际镜像层。镜像含 Python 3.11、Node 22、TypeScript、Pi Coding Agent、QuickJS、ALFWorld 0.4.2、AI2-THOR 2.1.0、Unity、场景、Xvfb 和 Mesa。采用 CPU 软件渲染。正式运行和 smoke 通过 Linux host 网络调用已有 vLLM 服务。
 
-将 docker/embodyrsi-swan.tar 和同名 .sha256、run.sh、code/、prompts/、.env.example 按原目录迁移到 Linux x86_64 Docker 主机。需要续跑则复制 runs/。在项目根目录执行
+用 ./run.sh build 构建基础镜像及 Oracle 扩展，或用 ./run.sh save 导出现有镜像。扩展仅跳过未使用的 MaskRCNN 模块的自动导入，保留原生 OracleAgent 实现。将 docker/embodyrsi-oracle.tar 和同名 .sha256、run.sh、code/、prompts/、.env.example 按原目录迁移到 Linux x86_64 Docker 主机。需要续跑则复制 runs/。在项目根目录执行
 
     cp -n .env.example .env
     chmod 600 .env

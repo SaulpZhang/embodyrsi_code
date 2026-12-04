@@ -13,7 +13,7 @@ export RUNS_PATH="$PWD/runs"
 umask 077
 sed -e "s/^EXPERIMENT=.*/EXPERIMENT=$name/" -e 's/^MODE=.*/MODE=full/;s/^SPLIT=.*/SPLIT=train/;s/^START=.*/START=0/;s/^EPISODES=.*/EPISODES=1/;s/^MAX_STEPS=.*/MAX_STEPS=50/;s/^MAX_CALLS=.*/MAX_CALLS=unlimited/' .env > "$base/runner/.env.base"
 cd "$base/runner"
-docker image inspect --format '{{.Id}}' embodyrsi:swan > ../image.txt
+docker image inspect --format '{{.Id}}' embodyrsi:oracle > ../image.txt
 sed -i "s/^image=.*/image=$(cat ../image.txt)/" run.sh
 failures=0
 for i in {0..39}; do

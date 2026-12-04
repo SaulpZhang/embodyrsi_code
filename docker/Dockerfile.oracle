@@ -1,0 +1,9 @@
+FROM embodyrsi:swan AS wheels
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential
+RUN pip wheel --no-deps -w /wheels jericho==3.3.1
+FROM embodyrsi:swan
+COPY --from=wheels /wheels /wheels
+RUN pip install --no-cache-dir --find-links=/wheels textworld==1.7.0 jericho==3.3.1 numpy==1.23.5 pyyaml
+# ALFWorld 0.4.2 eagerly imports optional MaskRCNN even for Oracle.
+# Keep the upstream Oracle implementation untouched.
+RUN sed -i '/^from alfworld.agents.controller.mrcnn/d' /usr/local/lib/python3.11/site-packages/alfworld/agents/controller/__init__.py && python -c "from alfworld.agents.controller import OracleAgent"

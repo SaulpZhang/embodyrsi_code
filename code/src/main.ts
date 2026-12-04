@@ -10,7 +10,7 @@ import { config, mind, type Role } from "./agents.ts";
 import assert from "node:assert/strict";
 
 type State = { game:string; frame:string; instruction:string; commands:string[];
-  held:string[]; success:boolean; errorMessage:string; won:boolean };
+  feedback:string; held:string[]; success:boolean; errorMessage:string; won:boolean };
 
 const cfg = config();
 const command = process.argv[2] ?? "run";
@@ -77,14 +77,14 @@ async function episode(index:number) {
     console.log("Goal",state.instruction);
     let previous="";
     const view=():View=>({frame:state.frame,instruction:state.instruction,commands:state.commands,
-      held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
+      feedback:state.feedback,held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
     history.push(view());
     const perStep=agents.CTA?3:2;
     if(!offline && left()<(agents.CTA?6:3)) throw Error("Insufficient MAX_CALLS for planning and one step");
     let globalPlan=offline?"":await plan(flow,view());
     while(!state.won && steps<cfg.steps && (offline || left()>=perStep)) {
       const before=state.frame;
-      const decision=offline?{action:"RotateRight",plan:globalPlan}:await choose(flow,view(),globalPlan);
+      const decision=offline?{action:state.commands.find(c=>c.startsWith("go to "))!,plan:globalPlan}:await choose(flow,view(),globalPlan);
       globalPlan=decision.plan;
       previous=decision.action;
       child.stdin.write(JSON.stringify(previous)+"\n");

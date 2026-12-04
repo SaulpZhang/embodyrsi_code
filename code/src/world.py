@@ -12,35 +12,13 @@ pipe = os.fdopen(os.dup(1), "w")
 os.dup2(2, 1)
 import cv2
 import alfworld
+from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
 
 
 def thread_failure(args):
     threading.__excepthook__(args)
     os._exit(1)  # AI2-THOR otherwise waits indefinitely for a failed Unity child.
-
-
-def commands(meta, labels):
-    choices = {v: (v, "") for v in
-               ("MoveAhead", "RotateLeft", "RotateRight", "LookUp", "LookDown")}
-    held = {o["objectId"] for o in meta["inventoryObjects"]}
-    for o in meta["objects"]:
-        oid = o["objectId"]
-        if not o["visible"] or oid in held:
-            continue
-        label = labels.setdefault(oid, f'{o["objectType"]}#{len(labels)+1}')
-        verbs = []
-        if o["openable"]:
-            verbs.append("CloseObject" if o["isOpen"] else "OpenObject")
-        if o.get("toggleable"):
-            verbs.append("ToggleObjectOff" if o["isToggled"] else "ToggleObjectOn")
-        if not held and o["pickupable"]:
-            verbs.append("PickupObject")
-        if held and o["receptacle"]:
-            verbs.append("PutObject")
-        for verb in verbs:
-            choices[f"{verb} {label}"] = verb, oid
-    return choices
 
 
 def run(split, index, out):
@@ -59,11 +37,18 @@ def run(split, index, out):
             raise RuntimeError(event.metadata["errorMessage"])
         rewards = Path(alfworld.__file__).parent / "agents/config/rewards.json"
         env.set_task(data, SimpleNamespace(reward_config=str(rewards)), reward_type="sparse")
-        labels = {}
+        controller = OracleAgent(env, data, str(paths[index].parent), load_receps=False, debug=False)
+        # Scene exploration moves the camera. Return to the dataset start pose.
+        event = env.step(dict(scene["init_action"]))
+        if not event.metadata["lastActionSuccess"]:
+            raise RuntimeError(event.metadata["errorMessage"])
+        feedback = ""
+        success = True
+        error = ""
         step = 0
         while True:
             meta = env.last_event.metadata
-            options = commands(meta, labels)
+            options = list(dict.fromkeys(controller.get_admissible_commands()))
             frame = env.last_event.frame
             name = f"{step:04d}.png"
             if frame is None or frame.std() < 1 or not cv2.imwrite(str(out / name), frame[:, :, ::-1]):
@@ -71,16 +56,22 @@ def run(split, index, out):
             won = bool(env.get_goal_satisfied())
             print(json.dumps(dict(game=data["task_id"], frame=name,
                 instruction=data["turk_annotations"]["anns"][0]["task_desc"],
-                commands=list(options), held=[o["objectType"] for o in meta["inventoryObjects"]],
-                success=bool(event.metadata["lastActionSuccess"]),
-                errorMessage=event.metadata.get("errorMessage") or "", won=won)), file=pipe, flush=True)
+                controller="OracleAgent", feedback=feedback, commands=options, held=[o["objectType"] for o in meta["inventoryObjects"]],
+                success=success,
+                errorMessage=error, won=won)), file=pipe, flush=True)
             if won:
                 break
             line = sys.stdin.readline()
             if not line:
                 break
-            verb, oid = options[json.loads(line)]
-            event, _ = env.to_thor_api_exec(verb, oid)
+            action = json.loads(line)
+            if action not in options:
+                raise ValueError(f"Invalid ALFWorld command: {action}")
+            before = env.last_event
+            feedback = controller.step(action)
+            event = env.last_event
+            success = bool(feedback) and feedback.strip() != "Nothing happens."
+            error = "" if success else ((event.metadata.get("errorMessage") if event is not before else "") or feedback or "No controller feedback")
             step += 1
     finally:
         env.stop()

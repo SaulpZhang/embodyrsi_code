@@ -32,7 +32,12 @@ export function config(path = ".env") {
   }
   const swanMode=env.SWANLAB_MODE??"local";
   if(!["online","local","disabled"].includes(swanMode)) throw Error("SWANLAB_MODE must be online, local or disabled");
-  return {swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
+  const sampling={maxOutput:Number(env.MAX_OUTPUT_TOKENS??12288),
+    temperature:Number(env.TEMPERATURE??0.7),repetitionPenalty:Number(env.REPETITION_PENALTY??1.05)};
+  if(!Number.isSafeInteger(sampling.maxOutput)||sampling.maxOutput<1||sampling.maxOutput>32768 ||
+     !(sampling.temperature>=0 && sampling.temperature<=2) ||
+     !(sampling.repetitionPenalty>0 && sampling.repetitionPenalty<=2)) throw Error("Invalid sampling parameters");
+  return {sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
     steps: integer("MAX_STEPS"), calls: required("MAX_CALLS")==="unlimited" ? Infinity : integer("MAX_CALLS"),
     TASK: endpoint("TASK"), CTA: mode === "full" ? endpoint("CTA") : undefined};
 }
@@ -80,15 +85,16 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     modelRegistry:ModelRegistry.inMemory(authStorage),
     sessionManager:SessionManager.create(cwd,cwd+"/sessions"),
     model:{id,name:id,api:"openai-completions",provider:"openai",baseUrl,
-      reasoning:false,input:["text","image"],contextWindow,maxTokens:contextWindow,
+      reasoning:false,input:["text","image"],contextWindow,maxTokens:cfg.sampling.maxOutput,
       cost:{input:0,output:0,cacheRead:0,cacheWrite:0}},
     thinkingLevel:"off",customTools,tools:customTools.map(t=>t.name)
   });
-  log({role,session:session.sessionId,compaction,tools:session.getActiveToolNames(),
+  log({role,session:session.sessionId,sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
     skills:skills.map(s=>s.split("/")[1])});
   let phase = "";
   let awaitingRetry=false;
   let compressionError="";
+  let truncated=false;
   session.subscribe(event=>{
     if (event.type==="agent_end") awaitingRetry=false;
     if (event.type==="compaction_start") log({role,phase,...event});
@@ -100,8 +106,11 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (event.type==="tool_execution_start") log({role,phase,tool:event.toolName,args:event.args});
     if (event.type==="tool_execution_end") log({role,phase,tool:event.toolName,error:event.isError,
       feedback:event.isError ? event.result?.content?.[0]?.text : undefined});
-    if (event.type==="message_end" && event.message.role==="assistant")
+    if (event.type==="message_end" && event.message.role==="assistant") {
+      truncated=event.message.stopReason==="length";
       budget.tokens+=event.message.usage.totalTokens;
+      if(truncated) log({role,phase,type:"length",usage:event.message.usage});
+    }
   });
   // Count each model turn, including tool follow-ups. Keep the last turn for a text answer.
   const stream = session.agent.streamFn;
@@ -134,14 +143,14 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     return stream(model,context,options);
   };
   session.agent.onPayload = payload=>{
-    const body = {...payload as Record<string,unknown>,temperature:0.2} as Record<string,unknown>;
+    const body = {...payload as Record<string,unknown>,temperature:cfg.sampling.temperature,repetition_penalty:cfg.sampling.repetitionPenalty} as Record<string,unknown>;
     if(Array.isArray(body.messages)) for(const m of body.messages) {
       if(m.role==="system" && typeof m.content==="string") m.content=m.content.replaceAll(cwd,"/work");
     }
     // vLLM computes the remaining budget after tokenizing the complete multimodal input.
-    // Pi supplies a default cap even when the caller omits maxTokens.
+    // Cap output including thinking. vLLM further limits it to free context.
     delete body.max_tokens;
-    delete body.max_completion_tokens;
+    body.max_completion_tokens=cfg.sampling.maxOutput;
     if (thinking!==undefined) body.chat_template_kwargs={enable_thinking:thinking};
     if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
     if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
@@ -161,6 +170,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     dispose:()=>session.dispose(),
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,updatePlan?:(value:string)=>void) {
       phase=stage;
+      truncated=false;
       selecting=role==="TASK" && ["propose","decide"].includes(stage);
       pending=undefined;
       seen.clear();
@@ -175,6 +185,23 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
         {images,expandPromptTemplates:false});
       await settle();
+      // Pi may already have compacted the last assistant message. Use its recorded stop reason.
+      const last=session.messages.at(-1);
+      const empty=!selecting && stage!=="reflect" && last?.role==="assistant" &&
+        last.stopReason==="stop" && !session.getLastAssistantText()?.trim();
+      if(!pending && (truncated || empty) && remaining>0 && budget.calls<budget.limit) {
+        log({role,phase,frame,type:truncated?"length_retry":"empty_response_retry"});
+        answerOnly=true;
+        if(!selecting) session.setActiveToolsByName([]);
+        const retry=selecting
+          ? "Your previous generation was truncated. No robot action was executed. Use the current observation to submit one legal action now. Keep it brief."
+          : "Your previous answer was empty or truncated. Return a concise, complete plain-text answer directly. Do not call tools or save it to a file.";
+        truncated=false;
+        await session.prompt(JSON.stringify({phase,...input,format:prompt(phase),retry}),
+          {images,expandPromptTemplates:false});
+        await settle();
+      }
+      if(truncated && !pending) throw Error(role+" "+phase+" truncated without a complete decision");
       const proposal=pending as Proposal|undefined;
       if (selecting && proposal) {
         if(proposal.updatedPlan) updatePlan?.(proposal.updatedPlan);

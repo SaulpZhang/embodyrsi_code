@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 
 export type View = {frame:string; instruction:string; commands:string[]; held:string[];
-  success:boolean; errorMessage?:string; previous:string};
+  feedback?:string; success:boolean; errorMessage?:string; previous:string};
 export function toolsFor(dir:string,history:View[],role:Role) {
   const list=nativeTools(role);
   list.push({name:"history",label:"Interaction history",description:"Inspect plans, critiques, proposals, changes, executed actions, outcomes and held items. Optional zero-based observation index.",
@@ -15,9 +15,9 @@ export function toolsFor(dir:string,history:View[],role:Role) {
       const file=dir+"/events.jsonl";
       const events=existsSync(file)?readFileSync(file,"utf8").trim().split("\n").filter(Boolean).map(x=>JSON.parse(x)):[];
       const planning=events.filter(e=>e.planningRound||e.globalPlan);
-      const observations=history.map(({frame,previous,held,success,errorMessage},i)=>{
+      const observations=history.map(({frame,previous,held,success,feedback,errorMessage},i)=>{
         const decision=events.find(e=>e.after===frame);
-        return {i,previous,held,success,errorMessage,decision,reviews:events.filter(e=>e.frame===frame&&e.round)};
+        return {i,previous,held,success,feedback,errorMessage,decision,reviews:events.filter(e=>e.frame===frame&&e.round)};
       }).filter(x=>p.index===undefined||x.i===p.index);
       return {content:[{type:"text",text:JSON.stringify({planning,observations})}],details:{}};
     }});

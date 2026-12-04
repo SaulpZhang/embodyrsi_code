@@ -7,7 +7,7 @@ import { config, mind } from "./agents.ts";
 
 const root=mkdtempSync("/tmp/embody-");
 const view={frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
-  commands:["RotateLeft","RotateRight"]};
+  commands:["go to desk 1","go to shelf 1"]};
 const calls:string[]=[];
 function script(replies:string[]) {
   calls.length=0;
@@ -21,17 +21,17 @@ function script(replies:string[]) {
 }
 assert.equal(await plan(script(["find","check goal","find and verify"]),view),"find and verify");
 assert.deepEqual(calls,["TASK.plan","CTA.plan","TASK.revise"]);
-const a=await choose(script(["RotateLeft","look right","I agree\nRotateRight"]),view,"find");
-assert(a.correctionCandidate && a.action==="RotateRight");
-const accepted=await choose(script(["RotateLeft","PASS"]),view,"find");
+const a=await choose(script(["go to desk 1","look right","I agree\ngo to shelf 1"]),view,"find");
+assert(a.correctionCandidate && a.action==="go to shelf 1");
+const accepted=await choose(script(["go to desk 1","PASS"]),view,"find");
 assert.equal(calls.length,2);
 assert.equal(accepted.dialogue[0].advice,"PASS");
-const b=await choose(script(["RotateLeft","right","RotateLeft"]),view,"find");
-assert.equal(b.action,"RotateLeft");
+const b=await choose(script(["go to desk 1","right","go to desk 1"]),view,"find");
+assert.equal(b.action,"go to desk 1");
 assert(!b.correctionCandidate);
 assert.deepEqual(calls,["TASK.propose","CTA.review","TASK.decide"]);
 await assert.rejects(choose(script(["jump","PASS","jump"]),view,"find"),/Invalid Task command/);
-const c=await choose({...script(["RotateLeft"]),critic:false},view,"find");
+const c=await choose({...script(["go to desk 1"]),critic:false},view,"find");
 assert.equal(c.dialogue.length,0);
 assert.deepEqual(calls,["TASK.propose"]);
 
@@ -92,6 +92,8 @@ const payloads:string[]=[];
 const requests:{model:string;thinking:boolean;capped:boolean}[]=[];
 let turns=0;
 let interaction=false;
+let forceLength=false;
+let forceEmpty=false;
 let repeatTool="";
 let direct=false;
 const server=createServer(async (req,res)=>{
@@ -100,15 +102,22 @@ const server=createServer(async (req,res)=>{
   const body=JSON.parse(raw);
   const summary=JSON.stringify(body.messages).includes("<conversation>");
   if (!summary) requests.push({model:body.model,thinking:body.chat_template_kwargs?.enable_thinking,
-    capped:"max_tokens" in body || "max_completion_tokens" in body});
+    capped:!("max_tokens" in body) && body.max_completion_tokens===12288 && body.temperature===0.7 && body.repetition_penalty===1.05});
   if (!summary) {turns++;payloads.push(JSON.stringify(body.messages));}
   const answer=interaction?"CHECK_RIGHT_MARKER":summary?"SUMMARY_MARKER":"PASS";
   const input=turns===10 && !summary?25000:1000;
   res.writeHead(200,{"Content-Type":"text/event-stream"});
+  if(forceLength || forceEmpty) {
+    const finish_reason=forceLength?"length":"stop";
+    forceLength=false;forceEmpty=false;
+    for(const choice of [{index:0,delta:{role:"assistant",content:"  "},finish_reason:null},{index:0,delta:{},finish_reason}])
+      res.write("data: "+JSON.stringify({model:body.model,choices:[choice]})+"\n\n");
+    res.end("data: [DONE]\n\n");return;
+  }
   if (repeatTool && body.tool_choice==="none") direct=true;
   if ((interaction && body.model==="modelA") || (repeatTool && !direct && turns<=4)) {
     const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"call_"+turns,
-      function:{name:interaction?(turns===1?"RotateLeft":"RotateRight"):repeatTool,arguments:interaction?JSON.stringify(turns===1?{updatedPlan:"PLAN_ONE"}:turns===3?{updatedPlan:"PLAN_TWO"}:{}):repeatTool==="bash"?JSON.stringify({command:"pwd; id -u"}):"{}"}}]};
+      function:{name:interaction?"alfworld_action":repeatTool,arguments:interaction?JSON.stringify({command:turns===1?"go to desk 1":"go to shelf 1",updatedPlan:turns===1?"PLAN_ONE":turns===3?"PLAN_TWO":undefined}):repeatTool==="bash"?JSON.stringify({command:"pwd; id -u"}):"{}"}}]};
     for(const choice of [{index:0,delta,finish_reason:null},{index:0,delta:{},finish_reason:"tool_calls"}])
       res.write("data: "+JSON.stringify({model:body.model,choices:[choice]})+"\n\n");
     res.end("data: [DONE]\n\n");
@@ -146,14 +155,14 @@ try {
       console.log("PASS",role,"full history, automatic summary, follow-up, original log");
     } finally {bot.dispose();}
   }
-  for(const name of ["history","MoveAhead","bash"]) {
+  for(const name of ["history","alfworld_action","bash"]) {
     turns=0;direct=false;repeatTool=name;
     const logs:any[]=[];
     const bot=await mind("TASK",cfg,restore(),root+"/repeat-"+name,[view],false,
       {calls:0,tokens:0,limit:Infinity},e=>logs.push(e));
     try {
       await bot.ask("plan",view,undefined,Infinity);
-      assert(direct && turns===(name==="MoveAhead"?2:3));
+      assert(direct && turns===(name==="alfworld_action"?2:3));
       assert(logs.some(e=>e.type==="direct_answer" && e.tool===name));
       if(name==="bash") assert(payloads.at(-1)!.includes("/work") && payloads.at(-1)!.includes("45001"));
       console.log("PASS loop recovery",name,turns);
@@ -168,11 +177,11 @@ try {
     const flow={ask,critic:true,log:()=>{}};
     const one=await choose(flow,view,"initial");
     assert.equal(turns,3);
-    assert.equal(one.action,"RotateRight");
+    assert.equal(one.action,"go to shelf 1");
     assert.equal(one.plan,"PLAN_TWO");
     assert.equal(one.dialogue.length,1);
     assert(payloads[1].includes("PLAN_ONE"));
-    assert(payloads[2].includes("CHECK_RIGHT_MARKER") && payloads[2].includes("RotateLeft"));
+    assert(payloads[2].includes("CHECK_RIGHT_MARKER") && payloads[2].includes("go to desk 1"));
     assert(JSON.parse(payloads[2]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
     const two=await choose(flow,view,one.plan);
     assert.equal(turns,6);
@@ -181,7 +190,21 @@ try {
     assert(JSON.stringify(JSON.parse(payloads[4]).at(-1)).includes("PLAN_TWO"));
     console.log("PASS single CTA review, same Pi context, action revision and dynamic plan propagation");
   } finally {bots.TASK.dispose();bots.CTA.dispose();}
+  const retryEvents:any[]=[];
+  const retryBot=await mind("TASK",cfg,restore(),root+"/retry",[view],false,budget,e=>retryEvents.push(e));
+  try {
+    turns=0; forceLength=true;
+    const result=await retryBot.ask("propose",view,undefined,Infinity);
+    assert.equal(result,"go to shelf 1");
+    assert.equal(turns,2);
+    assert.equal(retryEvents.filter(e=>e.type==="length_retry").length,1);
+    assert.equal(retryEvents.filter(e=>e.proposal).length,1);
+    interaction=false; forceEmpty=true;
+    assert.equal(await retryBot.ask("plan",view,undefined,Infinity),"PASS");
+    assert(retryEvents.some(e=>e.type==="empty_response_retry"));
+    console.log("PASS length recovery with one proposal and empty text retry");
+  } finally {retryBot.dispose();}
   assert.deepEqual(new Set(requests.map(r=>r.model)),new Set(["modelA","modelB"]));
-  assert(requests.every(r=>r.thinking===true && !r.capped),JSON.stringify(requests.filter(r=>r.capped||!r.thinking)));
-  console.log("PASS both agents use server-side output budgets with thinking enabled",requests.length);
+  assert(requests.every(r=>r.thinking===true && r.capped),JSON.stringify(requests.filter(r=>!r.capped||!r.thinking)));
+  console.log("PASS both agents use 12288 cap, temperature 0.7, repetition penalty 1.05 with thinking enabled",requests.length);
 } finally {server.close();}
