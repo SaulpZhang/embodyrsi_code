@@ -1,3 +1,4 @@
+import {traceCompletions} from "./completions.ts";
 import {actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -80,25 +81,28 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (!selecting || pending) throw Error("Only one proposal per action phase");
     pending=proposal;
   }));
+  let phase = "", compacting=false;
+  const trace=traceCompletions(cwd,()=>({role,phase:compacting?"compaction":phase,frame:history.at(-1)?.frame}));
   const {session} = await createAgentSession({
     cwd,agentDir,authStorage,settingsManager,resourceLoader,
     modelRegistry:ModelRegistry.inMemory(authStorage),
     sessionManager:SessionManager.create(cwd,cwd+"/sessions"),
-    model:{id,name:id,api:"openai-completions",provider:"openai",baseUrl,
+    model:{id,headers:trace.headers,name:id,api:"openai-completions",provider:"openai",baseUrl,
       reasoning:false,input:["text","image"],contextWindow,maxTokens:cfg.sampling.maxOutput,
       cost:{input:0,output:0,cacheRead:0,cacheWrite:0}},
     thinkingLevel:"off",customTools,tools:customTools.map(t=>t.name)
   });
   log({role,session:session.sessionId,sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
     skills:skills.map(s=>s.split("/")[1])});
-  let phase = "";
+
   let awaitingRetry=false;
   let compressionError="";
   let truncated=false;
   session.subscribe(event=>{
     if (event.type==="agent_end") awaitingRetry=false;
-    if (event.type==="compaction_start") log({role,phase,...event});
+    if (event.type==="compaction_start") {compacting=true; log({role,phase,...event});}
     if (event.type==="compaction_end") {
+      compacting=false;
       log({role,phase,...event});
       awaitingRetry=event.willRetry;
       compressionError=event.errorMessage || (event.aborted?"Compaction aborted":"");
@@ -167,7 +171,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (compressionError) throw Error(role+" "+compressionError);
   }
   return {
-    dispose:()=>session.dispose(),
+    dispose:()=>{session.dispose();return trace.close();},
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,updatePlan?:(value:string)=>void) {
       phase=stage;
       truncated=false;

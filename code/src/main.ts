@@ -121,8 +121,8 @@ async function episode(index:number) {
     const timer = setTimeout(kill,8000);
     await closed;
     clearTimeout(timer);
-    agents.TASK?.dispose();
-    agents.CTA?.dispose();
+    await agents.TASK?.dispose();
+    await agents.CTA?.dispose();
   }
 }
 function handBack(path:string) {

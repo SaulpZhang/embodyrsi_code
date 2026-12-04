@@ -81,7 +81,7 @@ const events:any[]=[];
 const session=await mind("TASK",cfg,next,root,[view],false,{calls:0,tokens:0,limit:4},e=>events.push(e));
 assert.deepEqual(events[0].skills.sort(),["experience","second"]);
 assert(!events[0].tools.includes("develop_tool"));
-session.dispose();
+await session.dispose();
 console.log("PASS planning, feedback, final authority, baselines, private memory, sandbox, reload, frozen skills, config");
 
 // Real Pi compaction and persistent sessions, with deterministic local SSE replies.
@@ -97,6 +97,7 @@ let forceEmpty=false;
 let repeatTool="";
 let direct=false;
 const server=createServer(async (req,res)=>{
+  assert(!req.headers["x-embody-local-trace"]);
   let raw="";
   for await (const part of req) raw+=part;
   const body=JSON.parse(raw);
@@ -153,7 +154,12 @@ try {
       const data=readFileSync(sessions+readdirSync(sessions)[0],"utf8");
       assert(data.includes("MARKER_0_") && data.includes("SUMMARY_MARKER"));
       console.log("PASS",role,"full history, automatic summary, follow-up, original log");
-    } finally {bot.dispose();}
+    } finally {await bot.dispose();}
+  }
+  for(const role of ["TASK","CTA"]){
+    const path=root+"/compact/"+role+"/completions/";
+    const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
+    assert(calls.some(c=>c.phase==="compaction" && c.response.choices[0].message.content==="SUMMARY_MARKER"));
   }
   for(const name of ["history","alfworld_action","bash"]) {
     turns=0;direct=false;repeatTool=name;
@@ -166,7 +172,7 @@ try {
       assert(logs.some(e=>e.type==="direct_answer" && e.tool===name));
       if(name==="bash") assert(payloads.at(-1)!.includes("/work") && payloads.at(-1)!.includes("45001"));
       console.log("PASS loop recovery",name,turns);
-    } finally {bot.dispose();}
+    } finally {await bot.dispose();}
   }
   turns=0; interaction=true; direct=false; repeatTool=""; payloads.length=0;
   const budget={calls:0,tokens:0,limit:Infinity};
@@ -189,7 +195,16 @@ try {
     assert(JSON.stringify(JSON.parse(payloads[3]).at(-1)).includes("PLAN_TWO"));
     assert(JSON.stringify(JSON.parse(payloads[4]).at(-1)).includes("PLAN_TWO"));
     console.log("PASS single CTA review, same Pi context, action revision and dynamic plan propagation");
-  } finally {bots.TASK.dispose();bots.CTA.dispose();}
+  } finally {await bots.TASK.dispose();await bots.CTA.dispose();}
+  for(const role of ["TASK","CTA"]) {
+    const path=root+"/single/"+role+"/completions/";
+    const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
+    assert.equal(calls.length,role==="TASK"?4:2);
+    assert.deepEqual(calls[0].request.messages,JSON.parse(payloads[role==="TASK"?0:1]));
+    assert(calls.every(c=>c.role===role && c.status==="complete"));
+    if(role==="TASK") assert.equal(calls[0].response.choices[0].message.tool_calls[0].function.name,"alfworld_action");
+    else assert.equal(calls[0].response.choices[0].message.content,"CHECK_RIGHT_MARKER");
+  }
   const retryEvents:any[]=[];
   const retryBot=await mind("TASK",cfg,restore(),root+"/retry",[view],false,budget,e=>retryEvents.push(e));
   try {
@@ -203,8 +218,52 @@ try {
     assert.equal(await retryBot.ask("plan",view,undefined,Infinity),"PASS");
     assert(retryEvents.some(e=>e.type==="empty_response_retry"));
     console.log("PASS length recovery with one proposal and empty text retry");
-  } finally {retryBot.dispose();}
+  } finally {await retryBot.dispose();}
+  const first=JSON.parse(readFileSync(root+"/retry/TASK/completions/00001.json","utf8"));
+  assert.equal(first.response.choices[0].finish_reason,"length");
   assert.deepEqual(new Set(requests.map(r=>r.model)),new Set(["modelA","modelB"]));
   assert(requests.every(r=>r.thinking===true && r.capped),JSON.stringify(requests.filter(r=>!r.capped||!r.thinking)));
   console.log("PASS both agents use 12288 cap, temperature 0.7, repetition penalty 1.05 with thinking enabled",requests.length);
 } finally {server.close();}
+
+import {mergeChunks} from "./completions.ts";
+const chunks=[
+  {choices:[{index:0,delta:{reasoning_content:"think ",tool_calls:[{index:0,id:"a",function:{name:"act",arguments:"{"}}]}}]},
+  {choices:[{index:0,delta:{reasoning_content:"more",tool_calls:[{index:0,function:{arguments:"}"}}]},finish_reason:"tool_calls"}]},
+  {choices:[],usage:{total_tokens:19}}];
+const merged=mergeChunks(chunks.map(c=>"data: "+JSON.stringify(c)+"\r\n\r\n").join("")+"data: [DONE]\n\n");
+assert.equal(merged.choices[0].message.reasoning_content,"think more");
+assert.equal(merged.choices[0].message.tool_calls[0].function.arguments,"{}");
+assert.equal(merged.usage.total_tokens,19);
+console.log("PASS Chat Completions request, response, compaction, retries, tool calls and usage");
+
+import {traceCompletions} from "./completions.ts";
+const imageServer=createServer(async(req,res)=>{
+  let body="";
+  for await(const part of req) body+=part;
+  assert(body.includes("data:image/png;base64,"));
+  assert(!req.headers["x-embody-local-trace"]);
+  res.writeHead(400,{"Content-Type":"application/json"});
+  res.end(JSON.stringify({error:{message:"invalid image"}}));
+});
+imageServer.listen(0,"127.0.0.1");
+await once(imageServer,"listening");
+const address=imageServer.address();
+assert(address && typeof address==="object");
+const trace=traceCompletions(root+"/image",()=>({role:"TASK"}));
+try {
+  const image={type:"image_url",image_url:{url:"data:image/png;base64,YWJj"}};
+  const res=await fetch("http://127.0.0.1:"+address.port+"/v1/chat/completions",{
+    method:"POST",headers:{...trace.headers,Authorization:"Bearer secret-test-value"},
+    body:JSON.stringify({messages:[{role:"user",content:[image,image]}]})});
+  await res.text();
+} finally {await trace.close();imageServer.close();}
+const saved=readFileSync(root+"/image/completions/00001.json","utf8");
+assert(!saved.includes("secret-test-value") && !saved.includes("base64,"));
+const logged=JSON.parse(saved);
+assert.equal(logged.http_status,400);
+assert.equal(logged.status,"error");
+assert.equal(logged.response.error.message,"invalid image");
+assert.equal(readdirSync(root+"/image/completions/images").length,1);
+assert.equal(readFileSync(root+"/image/completions/"+logged.request.messages[0].content[0].image_url.url,"utf8"),"abc");
+console.log("PASS image references, deduplication, HTTP errors and header exclusion");

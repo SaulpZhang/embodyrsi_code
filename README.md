@@ -77,3 +77,9 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 正式实验启动时按北京时间生成 YYYYMMDDHHMMSS_模式，同时用作云端 ID 和显示名。每个实验目录的每种模式在 metrics/<模式>/cloud.json 保存 ID 和已提交进度。续跑使用相同 ID 和 resume=allow，新实验请使用新目录名。train、valid、test 共享该模式的 run，按独立指标前缀和各自的完成数绘制。云端上报在每个任务结束后进行，同时保留本地记录。连接异常时下次从尚未提交的位置重试。smoke、offline、metrics-test 和 metrics 命令不会上传。
 
 批处理在容器启动前登记任务。每个任务退出时发布指标。如果整个进程被强制终止，下次同步会补记。若已停止且不打算续跑，可执行 ./run.sh metrics-sync EXPERIMENT_NAME full 补传。仅在任务停止后手动补传，避免把正在执行的任务提前记为未成功。
+
+## Chat Completions 轨迹
+
+新启动的任务按角色保存到任务目录下的 TASK/completions/ 或 CTA/completions/。每次 HTTP 调用一个编号 JSON，包括压缩、工具调用和重试。先看 phase、frame 和 status，再看 request.messages、request.tools、response.choices[0].message、finish_reason 和 response.usage。请求发出前先落盘，pending 表示仍在运行或被中断。回复从流式增量合并，服务没有返回的推理和用量无法补齐。图片在同目录的 images/ 下按内容去重，image_url.url 为相对路径，回放前需恢复为 data URL。不会保存 HTTP 请求头。消息正文可能含有敏感内容，请勿公开 runs/。
+
+旧实验可以在项目根目录执行 python3 code/src/export_chat.py runs/实验名/fixed 。脚本将已可读的 Pi 会话转换为每角色 chat-*.json，包含 messages 及压缩记录。它是历史对话视图，无法还原每次调用的最终请求和工具参数表。运行中的容器可能暂时独占会话目录，可在任务结束后再次执行。
