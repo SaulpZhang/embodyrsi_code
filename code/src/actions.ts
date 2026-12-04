@@ -4,9 +4,10 @@ import type { View } from "./harness.ts";
 
 export const actionNames=new Set(["alfworld_action"]);
 export type Proposal={command:string; reason:string; callId:string; updatedPlan?:string};
-export function actionTools(history:View[], submit:(proposal:Proposal)=>void):ToolDefinition[] {
+type SubmitTool=(proposal:Proposal)=>Promise<Array<{type:"text";text:string}|{type:"image";mimeType:string;data:string}>>;
+export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] {
   return [{name:"alfworld_action",label:"ALFWorld action",
-    description:"Submit one exact high-level command from the current ALFWorld observation.",
+    description:"Execute one current command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
     parameters:Type.Object({
       command:Type.String({description:"Copy an entire option from commands, including numbers."}),
       reason:Type.Optional(Type.String({description:"Brief evidence for this proposal."})),
@@ -16,8 +17,8 @@ export function actionTools(history:View[], submit:(proposal:Proposal)=>void):To
       const {command}=args;
       const options=history.at(-1)?.commands ?? [];
       if (!options.includes(command)) throw Error("Unavailable action "+command+". Choose from: "+options.join(", "));
-      submit({command,reason:args.reason??"",callId,updatedPlan:args.updatedPlan?.trim()});
-      return {content:[{type:"text" as const,text:"Proposed "+command+". Check the next observation for the actual result."}],
+      const content=await submit({command,reason:args.reason??"",callId,updatedPlan:args.updatedPlan?.trim()});
+      return {content,
         details:{command,callId},terminate:true};
     }}];
 }
@@ -37,4 +38,28 @@ export function actionPayload(body:Record<string,any>,commands:string[],actionOn
   body.tools=tools;
   body.tool_choice="required";
   body.parallel_tool_calls=false;
+}
+
+export function planTool(submit:SubmitTool):ToolDefinition {
+  return {name:"set_plan",label:"Global plan",description:"Record your complete initial or revised plan without moving.",
+    parameters:Type.Object({plan:Type.String({minLength:1})},{additionalProperties:false}),
+    async execute(callId:string,args:any){
+      const command=args.plan.trim();
+      if(!command) throw Error("Empty plan");
+      return {content:await submit({command,callId,reason:""}),details:{callId},terminate:true};
+    }};
+}
+
+// Pi's OpenAI adapter splits tool images into an extra synthetic user turn.
+// Restore the image to its originating tool_call_id for multimodal vLLM.
+export function inlineToolImages(messages:any[]){
+  for(let i=1;i<messages.length;i++){
+    const m=messages[i],prev=messages[i-1];
+    if(prev.role!=="tool" || m.role!=="user" || !Array.isArray(m.content) ||
+       m.content[0]?.text!=="Attached image(s) from tool result:" ||
+       !m.content.slice(1).every((p:any)=>p.type==="image_url")) continue;
+    if(messages[i-2]?.role==="tool") continue; // ambiguous parallel results
+    prev.content=[{type:"text",text:prev.content},...m.content.slice(1)];
+    messages.splice(i--,1);
+  }
 }

@@ -3,7 +3,7 @@ import {actionNames, actionPayload, actionTools, type Proposal} from "./actions.
 const commands=["go to fridge 1","take mug 2 from desk 1"];
 const history=[{frame:"0.png",instruction:"find mug",commands,held:[],previous:"",success:true}];
 const proposals:Proposal[]=[];
-const tools=actionTools(history,p=>proposals.push(p));
+const tools=actionTools(history,async p=>{proposals.push(p);return [{type:"text",text:"ok"}];});
 assert.deepEqual([...actionNames],["alfworld_action"]);
 assert.equal(tools.length,1);
 const t=tools[0];

@@ -11,13 +11,14 @@ const view={frame:"0000.png",instruction:"Find a mug",held:[],success:true,previ
 const calls:string[]=[];
 function script(replies:string[]) {
   calls.length=0;
-  const ask:Ask=async (role,phase)=>{
+  const ask:Ask=async (role,phase,input,frame,hold,submit)=>{
     calls.push(role+"."+phase);
     const reply=replies.shift();
     assert(reply);
+    if(submit) await submit({command:reply.split("\n").at(-1)!,callId:"mock",reason:""});
     return reply;
   };
-  return {ask,critic:true,log:()=>{}};
+  return {ask,critic:true,log:()=>{},execute:async()=>view};
 }
 assert.equal(await plan(script(["find","check goal","find and verify"]),view),"find and verify");
 assert.deepEqual(calls,["TASK.plan","CTA.plan","TASK.revise"]);
@@ -183,7 +184,12 @@ try {
   const bots={TASK:await make("TASK"),CTA:await make("CTA")};
   const ask:Ask=(role,phase,input,frame,hold,update)=>bots[role].ask(phase,input,undefined,Infinity,update);
   try {
-    const flow={ask,critic:true,log:()=>{}};
+    const executed:string[]=[];
+    const flow={ask,critic:true,log:()=>{},execute:async(action:string)=>{
+      executed.push(action);
+      return {...view,previous:action,feedback:"ARRIVED"};
+    }};
+    writeFileSync(root+"/single/0000.png","frame");
     const one=await choose(flow,view,"initial");
     assert.equal(turns,3);
     assert.equal(one.action,"go to shelf 1");
@@ -194,6 +200,12 @@ try {
     assert(JSON.parse(payloads[2]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
     const two=await choose(flow,view,one.plan);
     assert.equal(turns,6);
+    assert.deepEqual(executed,["go to shelf 1","go to shelf 1"]);
+    const next=JSON.parse(payloads[3]);
+    assert.deepEqual(next.map((m:any)=>m.role),["system","user","assistant","tool","assistant","tool"]);
+    assert.equal(next.at(-1).content[1].type,"image_url");
+    assert(next.at(-1).content[0].text.includes("ARRIVED"));
+    assert.equal(JSON.parse(next[3].content).executed,false);
     assert.equal(two.plan,"PLAN_TWO");
     assert(JSON.stringify(JSON.parse(payloads[3]).at(-1)).includes("PLAN_TWO"));
     assert(JSON.stringify(JSON.parse(payloads[4]).at(-1)).includes("PLAN_TWO"));
@@ -222,7 +234,7 @@ try {
   const retryBot=await mind("TASK",cfg,restore(),root+"/retry",[view],false,budget,e=>retryEvents.push(e));
   try {
     turns=0; forceLength=true;
-    const result=await retryBot.ask("propose",view,undefined,Infinity);
+    const result=await retryBot.ask("propose",view,undefined,Infinity,async()=>({data:{executed:true}}));
     assert.equal(result,"go to shelf 1");
     assert.equal(turns,2);
     assert.equal(retryEvents.filter(e=>e.type==="length_retry").length,1);

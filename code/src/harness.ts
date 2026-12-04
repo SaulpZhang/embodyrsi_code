@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 
 export type View = {frame:string; instruction:string; commands:string[]; held:string[];
-  feedback?:string; success:boolean; errorMessage?:string; previous:string};
+  won?:boolean; done?:boolean; feedback?:string; success:boolean; errorMessage?:string; previous:string};
 export function toolsFor(dir:string,history:View[],role:Role) {
   const list=nativeTools(role);
   list.push({name:"history",label:"Interaction history",description:"Inspect plans, critiques, proposals, changes, executed actions, outcomes and held items. Optional zero-based observation index.",

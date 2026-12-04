@@ -1,6 +1,7 @@
 import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
-import {actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
+import type {Submit} from "./protocol.ts";
+import {planTool,inlineToolImages,actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 
@@ -78,10 +79,24 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   const customTools = toolsFor(dir,history,role);
   let pending:Proposal|undefined;
   let selecting=false;
-  if(role==="TASK") customTools.push(...actionTools(history,proposal=>{
-    if (!selecting || pending) throw Error("Only one proposal per action phase");
+  let handler:Submit|undefined, failure:unknown;
+  const image=(frame:string)=>({type:"image" as const,mimeType:"image/png",data:readFileSync(dir+"/"+frame,"base64")});
+  async function submit(proposal:Proposal){
+    if(!handler || pending) throw Error("Only one submission per turn");
     pending=proposal;
-  }));
+    try{
+      const result=await handler(proposal);
+      const data=result.data as {phase?:string};
+      const format=data.phase && data.phase!=="done"?prompt(data.phase):undefined;
+      return [{type:"text" as const,text:JSON.stringify({...data,format})},...(result.frame?[image(result.frame)]:[])];
+    } catch(e){
+      // Pi normally feeds tool exceptions back to the model. Never retry a
+      // possibly executed simulator command or swallow a failed CTA request.
+      failure=e;
+      return [{type:"text" as const,text:"Episode interrupted during execution."}];
+    }
+  }
+  if(role==="TASK") customTools.push(...actionTools(history,submit),planTool(submit));
   let phase = "", compacting=false;
   const trace=traceCompletions(cwd,()=>({role,phase:compacting?"compaction":phase,frame:history.at(-1)?.frame}));
   const {session} = await createAgentSession({
@@ -157,6 +172,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   };
   session.agent.onPayload = payload=>{
     const body = {...payload as Record<string,unknown>,temperature:cfg.sampling.temperature,repetition_penalty:cfg.sampling.repetitionPenalty} as Record<string,unknown>;
+    if(Array.isArray(body.messages)) inlineToolImages(body.messages);
     if(Array.isArray(body.messages)) for(const m of body.messages) {
       if(m.role==="system" && typeof m.content==="string") m.content=m.content.replaceAll(cwd,"/work");
     }
@@ -167,6 +183,10 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (thinking!==undefined) body.chat_template_kwargs={enable_thinking:thinking};
     if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
     if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
+    if(handler && !selecting) {
+      body.tool_choice="required";
+      body.parallel_tool_calls=false;
+    }
     if (selecting) actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining || phase==="decide");
     return body;
   };
@@ -181,49 +201,62 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   }
   return {
     dispose:()=>{flushTranscript();session.dispose();return trace.close();},
-    async ask(stage:string,input:object,frame:string|undefined,allowance:number,updatePlan?:(value:string)=>void) {
+    async ask(stage:string,input:object,frame:string|undefined,allowance:number,onSubmit?:Submit) {
       phase=stage;
+      handler=onSubmit;
+      failure=undefined;
       truncated=false;
       selecting=role==="TASK" && ["propose","decide"].includes(stage);
       pending=undefined;
       seen.clear();
       answerOnly=false;
       session.setActiveToolsByName(customTools.filter(t=>
-        selecting || !actionNames.has(t.name)
+        t.name==="set_plan" ? !!handler && !selecting : actionNames.has(t.name) ? selecting : !(handler && !selecting)
       ).map(t=>t.name));
       remaining=Math.min(Number.isFinite(budget.limit) ? 4 : Infinity,allowance,budget.limit-budget.calls);
       if (remaining<1) throw Error("No budget for "+phase);
       const start=budget.calls;
-      const images=frame ? [{type:"image" as const,mimeType:"image/png",data:readFileSync(dir+"/"+frame,"base64")}] : undefined;
-      await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
-        {images,expandPromptTemplates:false});
+      const images=frame && (!handler || stage==="plan")?[image(frame)]:undefined;
+      if(handler && stage!=="plan" && session.messages.at(-1)?.role==="toolResult"){
+        await session.agent.continue();
+      } else {
+        await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
+          {images,expandPromptTemplates:false});
+      }
       await settle();
+      if(failure) throw failure;
       // Pi may already have compacted the last assistant message. Use its recorded stop reason.
       const last=session.messages.at(-1);
-      const empty=!selecting && stage!=="reflect" && last?.role==="assistant" &&
+      const empty=stage!=="reflect" && last?.role==="assistant" &&
         last.stopReason==="stop" && !session.getLastAssistantText()?.trim();
       if(!pending && (truncated || empty) && remaining>0 && budget.calls<budget.limit) {
         log({role,phase,frame,type:truncated?"length_retry":"empty_response_retry"});
         answerOnly=true;
-        if(!selecting) session.setActiveToolsByName([]);
-        const retry=selecting
+        if(!selecting && !handler) session.setActiveToolsByName([]);
+        const retry=handler && !selecting ? "Call set_plan with your plan." : selecting
           ? "Your previous generation was truncated. No robot action was executed. Use the current observation to submit one legal action now. Keep it brief."
           : "Your previous answer was empty or truncated. Return a concise, complete plain-text answer directly. Do not call tools or save it to a file.";
         truncated=false;
-        await session.prompt(JSON.stringify({phase,...input,format:prompt(phase),retry}),
-          {images,expandPromptTemplates:false});
+        if(handler && session.messages.at(-1)?.role==="assistant" &&
+           ["user","toolResult"].includes(session.messages.at(-2)?.role??"")){
+          session.agent.state.messages=session.messages.slice(0,-1);
+          await session.agent.continue();
+        } else {
+          await session.prompt(JSON.stringify({phase,...input,format:prompt(phase),retry}),
+            {images,expandPromptTemplates:false});
+        }
         await settle();
       }
+      if(failure) throw failure;
       if(truncated && !pending) throw Error(role+" "+phase+" truncated without a complete decision");
       const proposal=pending as Proposal|undefined;
-      if (selecting && proposal) {
-        if(proposal.updatedPlan) updatePlan?.(proposal.updatedPlan);
+      if (handler && proposal) {
         const text=[proposal.reason,proposal.command].filter(Boolean).join("\n");
         log({role,phase,frame,text,proposal,calls:budget.calls-start});
         console.log(role,phase,proposal.command);
         return text;
       }
-      if (selecting) throw Error("No action tool proposal: "+(session.agent.state.errorMessage || phase));
+      if (handler || selecting) throw Error("No tool submission: "+(session.agent.state.errorMessage || phase));
       const msg=session.messages.at(-1);
       if (msg?.role!=="assistant" || ["error","aborted","toolUse"].includes(msg.stopReason))
         throw Error(role+" "+phase+" failed: "+(msg?.role==="assistant"?msg.errorMessage:"no response"));

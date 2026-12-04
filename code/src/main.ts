@@ -21,7 +21,7 @@ if (test) {
   cfg.count = 1;
   cfg.steps = offline ? 1 : 2;
   cfg.calls = 32;
-  if (!offline && (!cfg.CTA || cfg.split !== "train")) throw Error("smoke requires full + train");
+  if (!offline && (!["fixed","full"].includes(cfg.mode) || cfg.split !== "train")) throw Error("smoke requires fixed or full on train");
 }
 
 async function episode(index:number) {
@@ -52,7 +52,7 @@ async function episode(index:number) {
   let reserve=learn ? (agents.CTA?2:1) : 0;
   const left=()=>budget.limit-budget.calls-reserve;
   const ask:Ask=(role,phase,input,frame,hold=0,update)=>agents[role]!.ask(phase,input,frame,left()-hold,update);
-  const flow={ask,critic:!!agents.CTA,log:record};
+
   const child = spawn("python",["src/world.py",cfg.split,String(index),dir],
     {stdio:["pipe","pipe","inherit"],detached:true});
   const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
@@ -77,8 +77,18 @@ async function episode(index:number) {
     console.log("Goal",state.instruction);
     let previous="";
     const view=():View=>({frame:state.frame,instruction:state.instruction,commands:state.commands,
-      feedback:state.feedback,held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
+      won:state.won,done:state.won || steps>=cfg.steps,feedback:state.feedback,held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
     history.push(view());
+    const execute=async(action:string)=>{
+      previous=action;
+      child.stdin.write(JSON.stringify(action)+"\n");
+      steps++;
+      state=await observe();
+      const next=view();
+      history.push(next);
+      return next;
+    };
+    const flow={ask,critic:!!agents.CTA,log:record,execute};
     const perStep=agents.CTA?3:2;
     if(!offline && left()<(agents.CTA?6:3)) throw Error("Insufficient MAX_CALLS for planning and one step");
     let globalPlan=offline?"":await plan(flow,view());
@@ -86,11 +96,7 @@ async function episode(index:number) {
       const before=state.frame;
       const decision=offline?{action:state.commands.find(c=>c.startsWith("go to "))!,plan:globalPlan}:await choose(flow,view(),globalPlan);
       globalPlan=decision.plan;
-      previous=decision.action;
-      child.stdin.write(JSON.stringify(previous)+"\n");
-      steps++;
-      state=await observe();
-      history.push(view());
+      if(offline) await execute(decision.action);
       record({before,...decision,after:state.frame,success:state.success,errorMessage:state.errorMessage,won:state.won});
       if(offline) {
         assert(state.success);
