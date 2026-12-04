@@ -9,7 +9,7 @@ export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] 
   return [{name:"alfworld_action",label:"ALFWorld action",
     description:"Execute one current command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
     parameters:Type.Object({
-      command:Type.String({description:"Copy an entire option from commands, including numbers."}),
+      command:Type.String({description:"Copy one exact entry from the latest observation's commands, including numbers."}),
       reason:Type.Optional(Type.String({description:"Brief evidence for this proposal."})),
       updatedPlan:Type.Optional(Type.String({description:"Complete revised plan if needed."}))
     },{additionalProperties:false}),
@@ -24,17 +24,10 @@ export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] 
 }
 
 export function actionPayload(body:Record<string,any>,commands:string[],actionOnly:boolean) {
-  const tools=[];
-  for (const tool of body.tools ?? []) {
-    if (!actionNames.has(tool.function.name)) {
-      if (!actionOnly) tools.push(tool);
-      continue;
-    }
-    const copy=structuredClone(tool);
-    copy.function.parameters.properties.command.enum=[...commands];
-    tools.push(copy);
-  }
-  if (!commands.length || !tools.some(t=>actionNames.has(t.function.name))) throw Error("No legal environment action");
+  // Changing the schema invalidates the cached prefix before the conversation.
+  // execute() validates the command against the latest observation.
+  const tools=(body.tools ?? []).filter((t:any)=>!actionOnly || actionNames.has(t.function.name));
+  if (!commands.length || !tools.some((t:any)=>actionNames.has(t.function.name))) throw Error("No legal environment action");
   body.tools=tools;
   body.tool_choice="required";
   body.parallel_tool_calls=false;
