@@ -11,16 +11,16 @@ export function trajectory(dir:string,system:string,definitions:ToolDefinition[]
   const images=new Map<string,string>();
   function image(part:any,frame?:string){
     const bytes=Buffer.from(part.data,"base64");
+    // Resolve the observation before consulting the content cache.
+    if(typeof frame==="string" && /^\d+\.png$/.test(frame) && existsSync(dir+"/../"+frame) &&
+        readFileSync(dir+"/../"+frame).equals(bytes))
+      return {type:"image_url",image_url:{url:"../"+frame}};
     const hash=createHash("sha256").update(bytes).digest("hex");
     let url=images.get(hash);
     if(!url){
-      if(frame && /^\d+\.png$/.test(frame) && existsSync(dir+"/../"+frame) &&
-          readFileSync(dir+"/../"+frame).equals(bytes)) url="../"+frame;
-      else {
-        const ext=({ "image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif"} as Record<string,string>)[part.mimeType]??"bin";
-        url="image-"+hash+"."+ext;
-        if(!existsSync(dir+"/"+url)) writeFileSync(dir+"/"+url,bytes,{mode:0o600});
-      }
+      const ext=({ "image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif"} as Record<string,string>)[part.mimeType]??"bin";
+      url="image-"+hash+"."+ext;
+      if(!existsSync(dir+"/"+url)) writeFileSync(dir+"/"+url,bytes,{mode:0o600});
       images.set(hash,url);
     }
     return {type:"image_url",image_url:{url}};
@@ -33,7 +33,7 @@ export function trajectory(dir:string,system:string,definitions:ToolDefinition[]
     let frame:string|undefined;
     for(const p of typeof m.content==="string"?[{type:"text",text:m.content}]:m.content){
       if(p.type==="text"){
-        if(m.role==="user") try{frame=JSON.parse(p.text)?.frame;}catch{/* plain text */}
+        try{frame=JSON.parse(p.text)?.frame??frame;}catch{/* plain text */}
         parts.push({type:"text",text:p.text});
       } else if(p.type==="image") parts.push(image(p,frame));
       else if(p.type==="thinking") out.reasoning_content=(out.reasoning_content??"")+p.thinking;

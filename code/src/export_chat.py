@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import sys
+import re
 from pathlib import Path
 
 
@@ -27,6 +28,7 @@ def export(session):
         if sender == "toolResult":
             out["tool_call_id"] = msg["toolCallId"]
         parts = []
+        frame = None
         content = msg["content"]
         if isinstance(content, str):
             content = [{"type":"text","text":content}]
@@ -34,8 +36,20 @@ def export(session):
             kind = part["type"]
             if kind == "text":
                 parts.append({"type":"text", "text":part["text"]})
+                try:
+                    obj = json.loads(part["text"])
+                    if isinstance(obj, dict) and isinstance(obj.get("frame"), str):
+                        frame = obj["frame"]
+                except ValueError:
+                    pass
             elif kind == "image":
                 data = base64.b64decode(part["data"])
+                # Identical observations can belong to different time steps.
+                if frame and re.fullmatch(r"[0-9]+\.png", frame):
+                    path = episode / frame
+                    if path.is_file() and path.read_bytes() == data:
+                        parts.append({"type":"image_url","image_url":{"url":"../"+frame}})
+                        continue
                 digest = hashlib.sha256(data).digest()
                 if digest not in images:
                     dest = role / ("image-"+digest.hex()+"."+{"image/png":"png","image/jpeg":"jpeg","image/webp":"webp","image/gif":"gif"}[part["mimeType"]])

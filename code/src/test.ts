@@ -280,3 +280,20 @@ assert.equal(logged.response.error.message,"invalid image");
 assert.equal(readdirSync(root+"/image/completions/images").length,1);
 assert.equal(readFileSync(root+"/image/completions/"+logged.request.messages[0].content[0].image_url.url,"utf8"),"abc");
 console.log("PASS image references, deduplication, HTTP errors and header exclusion");
+
+import {trajectory} from "./trajectory.ts";
+const frameDir=mkdtempSync(root+"/frames-");
+const roleDir=mkdtempSync(frameDir+"/TASK-");
+const transcript=trajectory(roleDir,"test",[]);
+for(const frame of ["0025.png","0028.png","0029.png"]){
+  writeFileSync(frameDir+"/"+frame,frame==="0029.png"?"different":"same");
+  transcript.add({role:"user",content:[{type:"text",text:JSON.stringify({frame})},
+    {type:"image",mimeType:"image/png",data:Buffer.from("same").toString("base64")}]});
+}
+transcript.save();
+const urls=JSON.parse(readFileSync(roleDir+"/trajectory.json","utf8")).messages.slice(1)
+  .map((m:any)=>m.content[1].image_url.url);
+assert.deepEqual(urls.slice(0,2),["../0025.png","../0028.png"]);
+assert.notEqual(urls[2],"../0029.png");
+assert.equal(readFileSync(roleDir+"/"+urls[2],"utf8"),"same");
+console.log("PASS identical RGB frames retain distinct observation paths; different bytes never relabeled");
