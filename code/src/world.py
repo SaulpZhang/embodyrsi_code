@@ -14,7 +14,7 @@ import cv2
 import alfworld
 from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
-from oracle_adapter import execute
+from oracle_adapter import admissible, execute
 
 
 def thread_failure(args):
@@ -49,7 +49,7 @@ def run(split, index, out):
         step = 0
         while True:
             meta = env.last_event.metadata
-            options = list(dict.fromkeys(controller.get_admissible_commands()))
+            options = admissible(controller)
             frame = env.last_event.frame
             name = f"{step:04d}.png"
             if frame is None or frame.std() < 1 or not cv2.imwrite(str(out / name), frame[:, :, ::-1]):

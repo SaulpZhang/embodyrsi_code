@@ -94,6 +94,8 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 模型看到和选择的仍是 OracleAgent 的原生候选命令。执行前，oracle_adapter.py 将 move <物体> to <容器> 转成解析器支持的 put <物体> in/on <容器>，保留两个实例编号。原生控制器有时会列出距离过远的灯具。use 只对已观察到且被选中的灯具尝试靠近，最多探查 12 个场景网格位置。放置仅在 THOR 返回 No valid positions 时尝试同一容器附近的合法站位（两个俯视角、四个朝向，每组至多三个位置），不替换物品或容器。失败时尝试恢复原站位并返回错误。自动站位属于高层控制器的一部分，一个高层动作仍计一步。所有成功判定均取自 THOR。对照实验应使用相同的适配版本。
 
+候选命令先由 OracleAgent 生成，再依据当前场景的已知实例名、容器开关状态和实际持有物进行校验。过滤会落到 PASS 的命令、空容器的虚假拾取、重复开关和目标不匹配的复合操作。heat 和 cool 由控制器自行打开设备，设备已打开时应先关闭。导航失败保留原位置及物品列表。look 和对当前位置的 examine 刷新当前视角的物体描述，关闭的容器不展示内部内容。heat、cool、clean 还需核对 THOR 记录的物品状态和持有物。合法候选仍可能因碰撞或放置空间不足失败。
+
 在项目目录运行适配测试
 
     docker run --rm --network none --entrypoint python -v "$PWD/code/src:/app/src:ro" embodyrsi:oracle src/oracle_adapter_test.py

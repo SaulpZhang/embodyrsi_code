@@ -120,6 +120,21 @@ def retry_placement(controller, command):
 
 def execute(controller, action):
     command = controller_command(action)
+    if command == "look" or (command.startswith("examine ") and command[8:] == controller.curr_recep):
+        # BaseAgent's look always says "nothing", even at a full receptacle.
+        name = controller.curr_recep
+        recep = controller.get_object(name, controller.receptacles)
+        if not recep:
+            controller.feedback = "No receptacle selected. Inspect the current image or navigate to a location."
+        else:
+            state = controller.get_obj_id_from_metadata(recep["object_id"])
+            if state and state.get("openable") and not state["isOpen"]:
+                controller.visible_objects, controller.frame_desc = [], ""
+                controller.feedback = f"The {name} is closed."
+            else:
+                controller.visible_objects, controller.frame_desc = controller.print_frame(recep, controller.curr_loc)
+                controller.feedback = controller.frame_desc
+        return controller.feedback, ""
     if command.startswith("use "):
         target = command[4:]
         if not approach_lamp(controller, target):
@@ -130,8 +145,38 @@ def execute(controller, action):
             controller.feedback = f"The {target} is already on."
             return controller.feedback, ""
     before = controller.env.last_event
+    # Oracle mutates its logical location before checking TeleportFull.
+    navigation = command.startswith("go to ")
+    if navigation:
+        previous = (controller.curr_loc, controller.curr_recep, controller.visible_objects,
+                    controller.frame_desc, {k: v.copy() for k, v in controller.objects.items()})
     feedback = controller.step(command)
     event = controller.env.last_event
+    if navigation and (event is before or not event.metadata["lastActionSuccess"]):
+        (controller.curr_loc, controller.curr_recep, controller.visible_objects,
+         controller.frame_desc, controller.objects) = previous
+        error = event.metadata.get("errorMessage") if event is not before else ""
+        return "Nothing happens.", error or "Navigation failed"
+    if command.startswith(("open ", "close ", "put ", "heat ", "cool ", "clean ")):
+        recep = controller.get_object(controller.curr_recep, controller.receptacles)
+        if recep:
+            state = controller.get_obj_id_from_metadata(recep["object_id"])
+            if state and state.get("openable"):
+                recep["closed"] = not state["isOpen"]
+            if recep["closed"]:
+                controller.visible_objects, controller.frame_desc = [], ""
+            elif command.startswith(("put ", "clean ")) and event is not before:
+                controller.visible_objects, controller.frame_desc = controller.print_frame(recep, controller.curr_loc)
+    state_set = {"heat": "heated_objects", "cool": "cooled_objects",
+                 "clean": "cleaned_objects"}.get(command.split()[0])
+    if state_set:
+        held = before.metadata["inventoryObjects"]
+        after = event.metadata["inventoryObjects"]
+        if not held or not after or held[0]["objectId"] != after[0]["objectId"]:
+            return "Nothing happens.", "The operation did not return the same object to the hand."
+        if held[0]["objectId"] not in getattr(controller.env, state_set):
+            error = event.metadata.get("errorMessage") if event is not before else ""
+            return "Nothing happens.", error or f"THOR did not confirm the requested {command.split()[0]} operation."
     if feedback and feedback.strip() != "Nothing happens.":
         return feedback, ""
     error = event.metadata.get("errorMessage") if event is not before else ""
@@ -140,3 +185,62 @@ def execute(controller, action):
         if placed:
             return placed, ""
     return feedback, error or feedback or "No controller feedback"
+
+
+def _labels(names):
+    # ALFWorld parse_objects removes every "a ", including the end of
+    # "sofa 1" and "spatula 1". Only repair names already known to Oracle.
+    names = list(names)
+    return {**{n.replace("a ", ""): n for n in names}, **{n: n for n in names}}
+
+
+def admissible(controller):
+    """Validate the native heuristic candidates against the current THOR state."""
+    meta = controller.env.last_event.metadata
+    objects = {x["objectId"]: x for x in meta["objects"]}
+    inventory = {x["objectId"] for x in meta["inventoryObjects"]}
+    controller.inventory = [v["num_id"] for k, v in controller.objects.items() if k in inventory]
+    locations = _labels(r["num_id"] for r in controller.receptacles.values())
+    visible = _labels(controller.visible_objects)
+    current = controller.curr_recep
+    receptacle = controller.get_object(current, controller.receptacles)
+    container = objects.get(receptacle["object_id"], {}) if receptacle else {}
+    closed = container.get("openable") and not container.get("isOpen")
+    if container.get("openable"):
+        receptacle["closed"] = closed
+    options = {}
+    for cmd in controller.get_admissible_commands():
+        verb, _, arg = cmd.partition(" ")
+        if verb == "go":
+            target = locations.get(arg.removeprefix("to "))
+            if not target or target == current:
+                continue
+            cmd = "go to " + target
+        elif verb in ("take", "use"):
+            target = visible.get(arg.partition(" from ")[0])
+            obj = controller.get_object(target, controller.objects) if target else None
+            state = objects.get(obj["object_id"], {}) if obj else {}
+            if verb == "take":
+                if closed or inventory or not state.get("pickupable"):
+                    continue
+                cmd = f"take {target} from {current}"
+            else:
+                if not state.get("toggleable") or (closed and not state.get("visible")):
+                    continue
+                cmd = "use " + target
+        elif verb in ("open", "close"):
+            if not container.get("openable") or (verb == "open") != closed:
+                continue
+        elif verb == "move" and closed:
+            continue
+        elif verb in ("heat", "cool", "clean"):
+            # Native macros check the current location and open the appliance themselves.
+            if arg.partition(" with ")[2] != current:
+                continue
+            if verb != "clean" and container.get("isOpen"):
+                continue
+        elif verb == "help":
+            continue  # OracleAgent maps this to PASS
+        if controller.parse_command(controller_command(cmd))["action"] != controller.Action.PASS:
+            options[cmd] = None
+    return list(options)
