@@ -16,6 +16,8 @@ from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
 from oracle_adapter import admissible, execute
 
+FRAME_SIZE = 512
+
 
 def thread_failure(args):
     threading.__excepthook__(args)
@@ -29,7 +31,8 @@ def run(split, index, out):
     random.Random(42).shuffle(paths)
     data = json.loads(paths[index].read_text())
     scene = data["scene"]
-    env = ThorEnv(build_path=os.environ["THOR_BIN"])
+    env = ThorEnv(build_path=os.environ["THOR_BIN"],
+                  player_screen_width=FRAME_SIZE, player_screen_height=FRAME_SIZE)
     try:
         env.reset(f'FloorPlan{scene["scene_num"]}')
         env.restore_scene(scene["object_poses"], scene["object_toggles"], scene["dirty_and_empty"])
