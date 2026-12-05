@@ -2,7 +2,7 @@ import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
 import type {Submit} from "./protocol.ts";
 import {planTool,inlineToolImages,actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 
 export type Role = "TASK" | "CTA";
@@ -47,7 +47,7 @@ export function config(path = ".env") {
 
 import {box} from "./native.ts";
 import { resolve } from "node:path";
-import { createAgentSession, DefaultResourceLoader, AuthStorage, ModelRegistry,
+import { createAgentSession, DefaultResourceLoader, loadSkills, AuthStorage, ModelRegistry,
   SettingsManager, SessionManager } from "@mariozechner/pi-coding-agent";
 import { materialize, toolsFor, type View, type Harness } from "./harness.ts";
 
@@ -60,11 +60,11 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   if(!Object.hasOwn(h.files,"AGENTS.md")) h.files["AGENTS.md"]=Buffer.from("# Private notes\n").toString("base64");
   materialize(cwd+"/initial",h);
   materialize(box(role),h,role);
-  const skills=Object.keys(h.files).filter(k=>/^skills\/[^/]+\/SKILL\.md$/.test(k));
+  const skillRoot=cwd+"/initial/skills";
   const instructions=Buffer.from(h.files["AGENTS.md"]??"","base64").toString("utf8");
   const extra=["Your private working directory is /work. Use relative paths.",
     learn?"Regular files persist after training.":"Changes are temporary for this evaluation.",
-    "Available skills: "+skills.join(", "),"Workspace files: "+Object.keys(h.files).slice(0,100).join(", "),
+    "Workspace files: "+Object.keys(h.files).filter(p=>!p.startsWith("skills/")).slice(0,100).join(", "),
     "Private AGENTS.md (subordinate to the task and phase rules):",instructions].join("\n");
   const agentDir = cwd+"/pi";
   const authStorage = AuthStorage.inMemory();
@@ -74,8 +74,19 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   const settingsManager = SettingsManager.inMemory({compaction,retry:{enabled:false}});
   const resourceLoader = new DefaultResourceLoader({cwd,agentDir,settingsManager,
     noContextFiles:true,noExtensions:true,noThemes:true,noPromptTemplates:true,
-    noSkills:true,systemPrompt:prompt("system")+"\n"+extra});
+    // Only discover this role's checkpoint, never user or project skills.
+    skillsOverride:()=>{
+      const result=loadSkills({cwd,agentDir,includeDefaults:false,
+        skillPaths:existsSync(skillRoot)?[skillRoot]:[]});
+      // Pi advertises paths to read inside the role's chroot.
+      const local=(path:string)=>"/work/skills"+path.slice(skillRoot.length);
+      return {...result,skills:result.skills.map(s=>({...s,
+        filePath:local(s.filePath),baseDir:local(s.baseDir)}))};
+    },
+    systemPrompt:prompt("system")+"\n"+extra});
   await resourceLoader.reload();
+  const {skills,diagnostics}=resourceLoader.getSkills();
+  const hasSkills=skills.some(s=>!s.disableModelInvocation);
   const customTools = toolsFor(dir,history,role);
   let pending:Proposal|undefined;
   let selecting=false;
@@ -109,7 +120,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     thinkingLevel:"off",customTools,tools:customTools.map(t=>t.name)
   });
   log({role,session:session.sessionId,sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
-    skills:skills.map(s=>s.split("/")[1])});
+    skills:skills.map(s=>s.name),skillDiagnostics:diagnostics});
 
   const transcript=trajectory(cwd,session.systemPrompt,customTools);
   function flushTranscript(){
@@ -184,6 +195,8 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
     if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
     if(handler && !selecting) {
+      if ((!remaining || answerOnly) && Array.isArray(body.tools))
+        body.tools=body.tools.filter(t=>t.function.name==="set_plan");
       body.tool_choice="required";
       body.parallel_tool_calls=false;
     }
@@ -211,7 +224,8 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       seen.clear();
       answerOnly=false;
       session.setActiveToolsByName(customTools.filter(t=>
-        t.name==="set_plan" ? !!handler && !selecting : actionNames.has(t.name) ? selecting : !(handler && !selecting)
+        t.name==="set_plan" ? !!handler && !selecting : actionNames.has(t.name) ? selecting :
+          !handler || selecting || (hasSkills && t.name==="read")
       ).map(t=>t.name));
       remaining=Math.min(Number.isFinite(budget.limit) ? 4 : Infinity,allowance,budget.limit-budget.calls);
       if (remaining<1) throw Error("No budget for "+phase);

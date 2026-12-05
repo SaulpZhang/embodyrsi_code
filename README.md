@@ -30,7 +30,7 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 - prompts/task/system.md 和 prompts/cta/system.md 定义角色。同目录其他 Markdown 控制规划、审查、决策和反思。修改后重新启动，不需要重建镜像。
 - history 支持按观察序号回看计划、每轮建议、原提议、最终执行、变化及结果。inspect_scene 取对应 RGB 和当时可用动作。
 - 两个角色都使用 Pi 自带的 read、write、edit、bash、grep、find、ls。每次调用由容器中的受信任调度器启动对应角色的 chroot 子进程，降权至独立 UID，使用 seccomp 禁用网络 socket。两个根目录独立，工作目录为 /work。可运行 Python、Node.js 和 TypeScript。只有调度器访问 vLLM 和环境。工具子进程不加载 .env、项目目录、数据集或对方目录。
-- 训练时每个角色可自行维护 AGENTS.md、记忆、多个 skills/<名称>/SKILL.md 和脚本。下一回合注入 AGENTS.md 和技能路径，由模型按需 read。禁止自动执行工作区扩展。initial、next 为可读快照。harness.json 使用 base64 保存普通文件，跳过链接和特殊文件，单文件写入上限 16 MiB，每角色检查点上限 64 MiB。评估时允许临时修改，结束后丢弃。旧版 QuickJS 函数体仅迁移为源码，需改写为独立脚本才能运行。
+- 训练时每个角色可自行维护 AGENTS.md、记忆、多个 skills/<名称>/SKILL.md 和脚本。下一回合注入 AGENTS.md，Pi 原生加载器只扫描该角色自己的技能快照。SKILL.md 需带 YAML 头，name 与目录名一致，description 说明适用情境。Pi 在系统提示中列出名称、描述和沙箱路径，正文由模型按需 read。Task 与 CTA 可以有同名但不同内容的 Skill。events.jsonl 记录加载结果、诊断和工具调用。禁止自动执行工作区扩展。initial、next 为可读快照。harness.json 使用 base64 保存普通文件，跳过链接和特殊文件，单文件写入上限 16 MiB，每角色检查点上限 64 MiB。评估时允许临时修改，结束后丢弃。旧版 QuickJS 函数体仅迁移为源码，需改写为独立脚本才能运行。
 - 用 ./batch.sh 新实验名 启动 40 个 full 训练任务，每次独立启动容器并加载上一成功写入的检查点。固定镜像和源码副本，按序号 0 到 39，50 步、模型调用不限、单次审查。status.log 标记进程结束或错误，连续三次运行异常时停止。END 不代表环境任务成功，任务成功以 events.jsonl 末行 won 为准。
 
 ## 配置与结果

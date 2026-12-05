@@ -59,7 +59,13 @@ for(const role of ["TASK","CTA"]) {
   const command="set -e; test ! -e /app/.env; test ! -e /app; test ! -e /opt/alfworld; test ! -e /proc/1; test ! -e /opt/boxes; test $(id -u) -ne 0; python -c 'import socket; socket.socket()' 2>/dev/null && exit 1; echo isolated; python -c 'print(12*7)'";
   assert.match(await txt("bash",{command},role),/isolated\s+84/);
 }
-await invoke("bash",{command:"ln -s /app/.env badlink; mkdir -p skills/second; echo test > skills/second/SKILL.md"});
+await invoke("bash",{command:"ln -s /app/.env badlink; mkdir -p skills/broken; echo test > skills/broken/SKILL.md"});
+const skillPath="skills/second/SKILL.md";
+for(const role of ["TASK","CTA"] as const) {
+  await invoke("write",{path:skillPath,content:
+    "---\nname: second\ndescription: "+role+" procedure\n---\n"+role+" private body"},role);
+}
+const criticNext=snapshot("CTA");
 const next=snapshot("TASK");
 assert(!("badlink" in next.files));
 assert(!("note.md" in snapshot("CTA").files));
@@ -81,6 +87,7 @@ assert.notEqual(cfg.TASK.id,cfg.CTA!.id);
 const events:any[]=[];
 const session=await mind("TASK",cfg,next,root,[view],false,{calls:0,tokens:0,limit:4},e=>events.push(e));
 assert.deepEqual(events[0].skills.sort(),["experience","second"]);
+assert(events[0].skillDiagnostics.some((d:any)=>d.path.endsWith("/broken/SKILL.md")));
 assert(!events[0].tools.includes("develop_tool"));
 await session.dispose();
 console.log("PASS planning, feedback, final authority, baselines, private memory, sandbox, reload, frozen skills, config");
@@ -97,6 +104,7 @@ let forceLength=false;
 let forceEmpty=false;
 let repeatTool="";
 let direct=false;
+let skillTrial=false;
 const server=createServer(async (req,res)=>{
   assert(!req.headers["x-embody-local-trace"]);
   let raw="";
@@ -109,6 +117,15 @@ const server=createServer(async (req,res)=>{
   const answer=interaction?"CHECK_RIGHT_MARKER":summary?"SUMMARY_MARKER":"PASS";
   const input=turns===10 && !summary?25000:1000;
   res.writeHead(200,{"Content-Type":"text/event-stream"});
+  if(skillTrial && (turns===1 || body.model==="modelA")){
+    const name=turns===1?"read":"set_plan";
+    assert(body.tools.some((t:any)=>t.function.name===name));
+    const args=name==="read"?{path:"/work/"+skillPath}:{plan:"Use skill"};
+    const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"skill_"+turns,
+      function:{name,arguments:JSON.stringify(args)}}]};
+    res.write("data: "+JSON.stringify({model:body.model,choices:[{index:0,delta,finish_reason:"tool_calls"}]})+"\n\n");
+    res.end("data: [DONE]\n\n");return;
+  }
   if(forceLength || forceEmpty) {
     const finish_reason=forceLength?"length":"stop";
     forceLength=false;forceEmpty=false;
@@ -165,6 +182,25 @@ try {
     const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert(calls.some(c=>c.phase==="compaction" && c.response.choices[0].message.content==="SUMMARY_MARKER"));
   }
+  skillTrial=true;
+  for(const role of ["TASK","CTA"] as const){
+    turns=0;payloads.length=0;
+    const bot=await mind(role,cfg,role==="TASK"?next:criticNext,root+"/skills-test",
+      [view],true,{calls:0,tokens:0,limit:4},()=>{});
+    try {
+      await bot.ask("plan",view,undefined,2,role==="TASK"?async()=>({data:{phase:"propose"}}):undefined);
+      const system=JSON.parse(payloads[0])[0].content;
+      assert(system.includes("<available_skills>") && system.includes("<description>"+role+" procedure</description>"));
+      assert(system.includes("<location>/work/"+skillPath+"</location>"));
+      assert(!system.includes("private body") && !system.includes("broken/SKILL.md"));
+      const other=role==="TASK"?"CTA":"TASK";
+      assert(!system.includes(other+" procedure"));
+      assert(payloads[1].includes(role+" private body") && !payloads[1].includes(other+" private body"));
+      assert.equal(system.includes("Learned procedures"),role==="TASK");
+    } finally {await bot.dispose();}
+  }
+  skillTrial=false;
+  console.log("PASS Pi native skill discovery, private same-name skills, planning reads and lazy loading");
   for(const name of ["history","alfworld_action","bash"]) {
     turns=0;direct=false;repeatTool=name;
     const logs:any[]=[];
