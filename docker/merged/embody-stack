@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+cd /app
+test -s .env && test -f src/main.ts || { echo 'Missing /app/.env or /app/src/main.ts' >&2; exit 2; }
+model=${MODEL_PATH:-/models/Qwen3.5-9B}
+test -s "$model/config.json" || { echo "Model missing at $model" >&2; exit 2; }
+vllm serve "$model" --served-model-name Qwen/Qwen3.5-9B --host 127.0.0.1 --port 8000 --max-model-len "${MAX_MODEL_LEN:-32768}" --tensor-parallel-size "${TP_SIZE:-1}" --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 "${@:2}" &
+pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null || :; wait "$pid" || :' EXIT
+trap 'exit 143' TERM INT
+until curl -fs --noproxy '*' --max-time 2 http://127.0.0.1:8000/health >/dev/null; do kill -0 "$pid" 2>/dev/null || { echo "vLLM startup failed" >&2; exit 1; }; sleep 3; done
+embody "${1:-run}"

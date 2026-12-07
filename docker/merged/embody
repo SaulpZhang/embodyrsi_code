@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+cd /app
+export HOME=/tmp LIBGL_ALWAYS_SOFTWARE=1 __GLX_VENDOR_LIBRARY_NAME=mesa PYTHONUNBUFFERED=1 PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1
+test -s .env && test -f src/main.ts || { echo 'Mount src, prompts, .env and runs under /app' >&2; exit 2; }
+exec xvfb-run -a -s '-screen 0 1024x768x24 +extension GLX' node --experimental-strip-types src/main.ts "$@"

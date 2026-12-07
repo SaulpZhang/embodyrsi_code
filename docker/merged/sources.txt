@@ -1,0 +1,2 @@
+sha256:612fb0f1845555773d969dc829c9c0f6edf810be97982a210d13082ae366790f [embodyrsi:oracle]
+sha256:fba1a50216277efefca479e90766799f9c12ec3ab5cd136f01d85dc0ade46750 [vllm/vllm-openai:latest]
