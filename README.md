@@ -99,3 +99,22 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 在项目目录运行适配测试
 
     docker run --rm --network none --entrypoint python -v "$PWD/code/src:/app/src:ro" embodyrsi:oracle src/oracle_adapter_test.py
+
+## CCI 任务级恢复与实验并行
+
+在已配置 EmbodyRSI 运行环境的 CCI 中使用以下入口。每个实验串行处理自己的任务，不同实验使用独立的临时 Boxes、UID 和 Xvfb，共享 vLLM。保持同一个 AFS 挂载、模型和运行环境。不要在两台 CCI 同时恢复同一个实验。
+
+```bash
+./eval_train.sh full
+./eval_train.sh evolving
+./eval_seen.sh full <训练实验目录名>
+./eval_unseen.sh fixed
+./resume.sh <runs下的目录名> --dry-run
+./resume.sh <runs下的目录名>
+```
+
+新实验的 runner/ 保存源代码、提示词和启动器，config.json 保存非密钥设置、清单校验值和 SwanLab ID。恢复前准备好原来的模型和项目 .env、.secrets/swanlab.key。只恢复自己信任的实验，恢复时会执行其中的代码。保持目录名不变。
+
+state.json 的 next 为下一任务的零基索引。每轮保存结果和训练快照后原子更新进度，正常失败也算完成。异常退出会暂停批次。重新运行 resume.sh 从最近提交的 updated.json 或初始副本重建工作区，丢弃未提交更新，重跑中断任务。重试单独保存日志，所有已启动尝试计入分母。最后一轮已提交但上报中断时，恢复只补指标。运行 tests/cci_resume.sh 可在独立临时目录模拟进程退出和恢复，使用真实沙箱，无需模型。
+
+旧实验缺少快照。先确认原进程已退出，再用 ./resume.sh <目录名> --adopt-current --dry-run 查看恢复索引。接受当前代码、提示词和配置后去掉 --dry-run 执行一次，之后使用普通恢复命令。旧实验必须保留原 tasks.json、历史任务目录和在线指标记录。恢复训练不会还原任务内模型上下文或仿真器状态。

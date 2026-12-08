@@ -1,8 +1,8 @@
 """Run a single Pi tool with a private root, uid and empty network access."""
 import ctypes as C, os, resource, signal, sys
 role = sys.argv[1]
-uid = {"TASK":45001, "CTA":45002}[role]
-root = "/opt/boxes/" + role
+uid = int(os.environ.get("EMBODY_UID_BASE",45001)) + {"TASK":0, "CTA":1}[role]
+root = os.path.join(os.environ.get("EMBODY_BOX_ROOT","/opt/boxes"), role)
 lib = C.CDLL("libseccomp.so.2")
 lib.seccomp_init.restype = C.c_void_p
 lib.seccomp_syscall_resolve_name.argtypes = [C.c_char_p]

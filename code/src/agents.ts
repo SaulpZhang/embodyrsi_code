@@ -10,6 +10,8 @@ export type Config = ReturnType<typeof config>;
 
 export function config(path = ".env") {
   const env = parseEnv(readFileSync(path, "utf8"));
+  // Credentials always come from the live .env. Pin all other run settings.
+  if (process.env.EMBODY_CONFIG) Object.assign(env, JSON.parse(readFileSync(process.env.EMBODY_CONFIG,"utf8")));
   function required(k: string) {
     const value = env[k]?.trim();
     if (!value) throw Error("Missing .env field " + k);

@@ -6,7 +6,7 @@ import { plan, choose, type Ask } from "./protocol.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { config, mind, type Role } from "./agents.ts";
 import assert from "node:assert/strict";
 
@@ -120,13 +120,21 @@ async function episode(index:number) {
         }
         materialize(dir+"/"+role+"/next",updated[role]);
       }
-      writeFileSync(dir+"/updated.json",JSON.stringify(updated,null,2));
+      writeFileSync(dir+"/updated.json",JSON.stringify(updated,null,2),{flush:true});
       writeFileSync(dir+"/checkpoint.tmp",JSON.stringify(updated,null,2));
       renameSync(dir+"/checkpoint.tmp",checkpoint);
     }
     if (test) assert(steps > 0);
     const summary = {elapsed_seconds:(performance.now()-started)/1000,game:state.game,steps,calls:budget.calls,tokens:budget.tokens,won:state.won};
     record(summary);
+    if (process.env.EMBODY_CONFIG && !test) {
+      // Commit only after reflection, both snapshots and the environment result.
+      const state = "runs/"+cfg.name+"/state.json";
+      const checkpointHash = learn ? createHash("sha256").update(readFileSync(dir+"/updated.json")).digest("hex") : null;
+      const progress = {next:index+1, attempt:dir.split("/").at(-1), game:summary.game, checkpointHash};
+      writeFileSync(state+".tmp",JSON.stringify(progress),{flush:true});
+      renameSync(state+".tmp",state);
+    }
     console.log(summary);
   } finally {
     child.stdin.end();

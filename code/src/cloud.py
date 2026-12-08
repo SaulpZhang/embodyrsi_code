@@ -17,7 +17,7 @@ def sync(root,mode,project,prepare=False,sdk=None):
         fcntl.flock(lock,fcntl.LOCK_EX)
         if not path.exists():
             stamp=datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d%H%M%S")
-            state={"id":stamp+"_"+mode,"project":project,"sent":{}}
+            state={"id":os.environ.get("EMBODY_SWAN_ID") or stamp+"_"+mode,"project":project,"sent":{}}
             store(path,state)
         state=json.loads(path.read_text())
         if state["project"]!=project: raise ValueError("Use a fresh experiment directory for a different SwanLab project")
@@ -27,7 +27,7 @@ def sync(root,mode,project,prepare=False,sdk=None):
         if not rows: return
         if sdk is None:
             import swanlab as sdk
-            if not sdk.login(api_key=Path("/run/secrets/swanlab").read_text().strip(),save=False):
+            if not sdk.login(api_key=Path(os.environ.get("EMBODY_SWAN_KEY","/run/secrets/swanlab")).read_text().strip(),save=False):
                 raise RuntimeError("SwanLab login failed")
         settings=sdk.Settings(probe=dict(hardware=False,runtime=False,requirements=False,git=False,
                           conda=False,monitor=False),terminal=dict(proxy_type="none"))

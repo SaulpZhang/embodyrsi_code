@@ -15,9 +15,9 @@ export function restore(old?:any):Harness {
   for(const [name,t] of Object.entries<any>(old?.tools??{})) add("tools/"+name+".js",t.code);
   return {files};
 }
-export const box=(role:Role)=>"/opt/boxes/"+role+"/work";
+export const box=(role:Role)=>(process.env.EMBODY_BOX_ROOT||"/opt/boxes")+"/"+role+"/work";
 export function materialize(root:string,h:Harness,role?:Role) {
-  const uid=role==="TASK"?45001:45002;
+  const uid=Number(process.env.EMBODY_UID_BASE||45001)+(role==="TASK"?0:1);
   if(role) fs.rmSync(root,{recursive:true,force:true});
   fs.mkdirSync(root,{recursive:true,mode:0o700});
   if(role) fs.chownSync(root,uid,uid);

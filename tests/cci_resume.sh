@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+echo "test workspace $d"
+cp -R code prompts eval*.sh resume.sh run_cci.py "$d/"
+cd "$d"
+cat > .env <<'EOF'
+TASK_MODEL=mock
+CTA_MODEL=mock
+TASK_BASE_URL=http://localhost:8000/v1
+CTA_BASE_URL=http://localhost:8000/v1
+TASK_API_KEY=dummy-not-for-snapshot
+MAX_STEPS=50
+MAX_CALLS=unlimited
+SWANLAB_MODE=disabled
+EOF
+sed -i 's/paths = sorted(root.glob(.*$/&[:3]/' eval_split.sh
+sed -i 's/config, mind, type Role/config, type Role/;1i import {mind} from "./mock.ts";
+s/await plan(flow,view())/"plan"/' code/src/main.ts
+cat > code/src/mock.ts <<'EOF'
+import {materialize,box,nativeTools} from "./native.ts";
+import assert from "node:assert/strict";
+export async function mind(role,cfg,h,dir,history,learn) {
+  console.log("slot",process.env.EMBODY_UID_BASE,process.env.DISPLAY);
+  if(learn && cfg.start) assert.equal(Buffer.from(h.files["memory.md"],"base64").toString(),role+(cfg.start-1));
+  materialize(box(role),h,role);
+  const tools=nativeTools(role);
+  async function write(){
+    const result=await tools.find(t=>t.name==="write").execute("test",{path:"memory.md",content:role+cfg.start},undefined,undefined,{});
+    assert(!result.isError);
+  }
+  return {ask:async()=>{assert(learn);await write()},dispose:async()=>{}};
+}
+EOF
+cat > code/src/world.py <<'EOF'
+import json,os,sys,time
+index=int(sys.argv[2])
+game=json.load(open(os.environ["EMBODY_EVAL_MANIFEST"]))[index]["game"]
+time.sleep(1)
+print(json.dumps(dict(game=game,won=True,commands=[],frame="0000.png")),flush=True)
+EOF
+# Crash in the window between replacing the rolling checkpoint and committing index 1.
+sed -i '/renameSync(dir+"\/checkpoint.tmp",checkpoint);/a\      if(index===1 \&\& process.env.INJECT) process.kill(process.pid,"SIGKILL");' code/src/main.ts
+INJECT=1 ./eval_train.sh full > full.log 2>&1 & one=$!
+./eval_train.sh evolving > evolving.log 2>&1 & two=$!
+wait "$one" && exit 2
+wait "$two"
+dir=$(echo runs/train_*_full_*)
+test -f "$dir/full/harness.json"
+test "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["next"])' "$dir/state.json")" = 1
+! grep -r -q dummy-not-for-snapshot "$dir/runner" "$dir/config.json"
+echo 'broken' > "$dir/full/harness.json"
+echo 'changed' > code/src/main.ts
+sed -i 's/MAX_STEPS=50/MAX_STEPS=1/' .env
+./resume.sh "${dir#runs/}" > retry.log 2>&1 & retry=$!
+sleep 1
+if ./resume.sh "${dir#runs/}" --dry-run > dup.log 2>&1; then exit 3; fi
+grep 'already has' dup.log
+wait "$retry"
+test "$(find "$dir/full" -name attempt.json|wc -l)" = 4
+test "$(find "$dir" -name 'episode-1*.log'|wc -l)" = 2
+grep '"maxSteps":50' "$dir"/full/run-full-train-2-*/events.jsonl
+./resume.sh "${dir#runs/}" --dry-run
+grep 'slot' runs/*/episode-0.log
+cat "$dir/status.log"
+echo PASS

@@ -60,7 +60,7 @@ elif [[ $mode != fixed ]]; then
   [[ -s $src && -f $src ]] || die "Missing checkpoint: $src"
 fi
 cd "$root"
-[[ -s .env && -x /usr/local/bin/embody ]] || die "Missing .env or CCI launcher"
+[[ -s .env && -f /opt/embody-runtime/env.sh ]] || die "Missing .env or CCI launcher"
 source /opt/embody-runtime/env.sh
 umask 077
 tmp=$(mktemp -d /tmp/embody-eval.XXXXXXXX)
@@ -70,8 +70,9 @@ trap 'exit 143' TERM
 export EMBODY_PROJECT="$tmp" RUNS_PATH="$root/runs"
 unset EMBODY_ATTEMPT
 cp -R code prompts "$tmp/"
+cp run_cci.py "$tmp/"
 ln -s "$root/.secrets" "$tmp/.secrets"
-name="${phase}_$(date -u +%Y%m%dT%H%M%SZ)_${mode}_${label}_$$"
+name="${phase}_$(date -u +%Y%m%dT%H%M%SZ)_${mode}_${label}_$$_$(cut -c1-8 /proc/sys/kernel/random/uuid)"
 out="$RUNS_PATH/$name"
 count=$(python - "$mode" "$src" "$tmp" "$split" <<'PY'
 import base64, json, os, random, sys
@@ -138,20 +139,4 @@ if [[ -n $src ]]; then
   fi
   printf '%s\n' "$src" > "$out/source.txt"
 fi
-export EMBODY_EVAL_MANIFEST="$out/tasks.json"
-errors=0
-for ((i=0; i<count; i++)); do
-  make_env "$i"
-  echo "[$((i+1))/$count] START $i" | tee -a "$out/status.log"
-  if /usr/local/bin/embody run > "$out/episode-$i.log" 2>&1; then
-    echo "END $i" >> "$out/status.log"
-  else
-    rc=$?
-    echo "ERROR $i exit=$rc ($out/episode-$i.log)" | tee -a "$out/status.log" >&2
-    # Abort on setup failures or interrupts. Isolated episode errors count as attempts.
-    if (( rc >= 128 )) || ! compgen -G "$out/$group/run-$mode-$split-$i-*/attempt.json" >/dev/null; then exit "$rc"; fi
-    errors=$((errors+1))
-  fi
-done
-echo "FINISHED tasks=$count errors=$errors" | tee -a "$out/status.log"
-(( errors == 0 ))
+python -B "$tmp/run_cci.py" start "$name" "$mode" "$split" "$frozen" "$tmp"

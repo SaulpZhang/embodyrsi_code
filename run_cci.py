@@ -1,0 +1,232 @@
+"""CCI serial runner. One checkpoint transaction per episode, one private box pair per process."""
+import argparse, fcntl, hashlib, json, os, pwd, re, shutil, subprocess, sys, tempfile, uuid
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path.cwd()
+def check(ok, msg):
+    if not ok:
+        raise SystemExit(msg)
+
+def read(p):
+    return json.loads(p.read_bytes())
+
+def digest(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+def save(p, data):
+    tmp = p.with_suffix(p.suffix+'.tmp')
+    with tmp.open('wb') as f:
+        f.write(data if isinstance(data, bytes) else json.dumps(data,indent=2).encode())
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(p)
+
+def lock(path):
+    f = path.open('a')
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+def allocate(tmp, roles):
+    # Reserve a UID pair and display together. Never reuse the legacy 45001/2 pair.
+    used = {e.pw_uid for e in pwd.getpwall()}
+    for proc in Path('/proc').glob('[0-9]*'):
+        try: used.add(proc.stat().st_uid)
+        except FileNotFoundError: pass
+    for n in range(256):
+        base, display = 50000+2*n, 300+n
+        if {base,base+1} & used or Path(f'/tmp/.X11-unix/X{display}').exists(): continue
+        slot = lock(Path(f'/run/embody-slot-{n}.lock'))
+        if slot: break
+    else: raise SystemExit('No free agent UID/display slot')
+    boxes = tmp/'boxes'
+    boxes.mkdir()
+    for role in roles:
+        src = Path('/opt/boxes')/role
+        dst = boxes/role
+        dst.mkdir()
+        dst.chmod(0o755)  # chroot root must remain searchable after dropping privileges
+        for item in src.iterdir():
+            if item.name != 'work':
+                subprocess.run(['cp','-a','--reflink=auto',item,dst],check=True)
+        if not (dst/'dev/null').exists():
+            subprocess.run(['mknod','-m','666',dst/'dev/null','c','1','3'],check=True)
+    os.environ.update(EMBODY_BOX_ROOT=str(boxes), EMBODY_UID_BASE=str(base))
+    return slot, display
+
+def settings(env):
+    values=json.loads(subprocess.check_output(['node','-e',
+        'process.stdout.write(JSON.stringify(require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[1],"utf8"))))',env]))
+    keys='TASK_MODEL CTA_MODEL TASK_BASE_URL CTA_BASE_URL TASK_THINKING CTA_THINKING MAX_STEPS MAX_CALLS TEMPERATURE REPETITION_PENALTY MAX_OUTPUT_TOKENS SWANLAB_MODE SWANLAB_PROJECT'.split()
+    cfg={k:values.get(k) for k in keys}
+    cfg['SWANLAB_MODE']=values.get('SWANLAB_MODE','local')
+    for k in ('TASK_BASE_URL','CTA_BASE_URL'):
+        url=urlsplit(cfg[k] or '')
+        check(not (url.username or url.password or url.query or url.fragment),'Credentials must use API_KEY fields')
+    return cfg
+
+def prior(out, group, mode, split, tasks, learn):
+    # Legacy runs have no atomic cursor. Accept only consecutive final summaries.
+    state={'next':0}
+    for ep in sorted(group.glob(f'run-{mode}-{split}-*'),key=lambda p:int(p.name.split('-')[3])):
+        events=ep/'events.jsonl'
+        if not events.exists(): continue
+        last=None
+        with events.open('rb') as f:
+            for line in f:
+                if b'"elapsed_seconds"' in line:
+                    try: last=json.loads(line)
+                    except ValueError: pass
+        if not last or 'elapsed_seconds' not in last: continue
+        i=int(ep.name.split('-')[3])
+        check(i==state['next'] and tasks[i]['game']==last['game'],'Ambiguous legacy progress')
+        state=dict(next=i+1,attempt=ep.name,game=last['game'],checkpointHash=digest(ep/'updated.json') if learn else None)
+    return state
+
+def prepare(out, source, mode, split, frozen, legacy, dry):
+    tasks=read(out/'tasks.json')
+    group=out/('full' if mode=='solo' else mode)
+    learn=not frozen
+    cfg=settings(source/'.env')
+    cfg.update(MODE=mode,SPLIT=split,EXPERIMENT=out.name,FROZEN_EVAL=str(frozen).lower(),EPISODES='1')
+    state=prior(out,group,mode,split,tasks,learn) if legacy else {'next':0}
+    if dry:
+        print('Legacy preview only. Original code/config unavailable. Next task index:',state['next'])
+        return
+    cloud=out/'metrics'/mode/'cloud.json'
+    stamp=datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d%H%M%S')
+    sid=read(cloud)['id'] if cloud.exists() else stamp+'_'+mode+'_'+uuid.uuid4().hex[:8]
+    runner=out/'runner'
+    runner.mkdir(exist_ok=True)
+    for folder in ['code/src','prompts']:
+        shutil.copytree(source/folder,runner/folder,dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','.env*','*.key','*.pyc'))
+    shutil.copyfile(source/'run_cci.py',runner/'run_cci.py')
+    seed=group/'harness.json'
+    if seed.exists() and (frozen or not state['next']):
+        if legacy and learn:
+            check(not list(group.glob('run-*/updated.json')),'Ambiguous first checkpoint, refusing to promote it')
+        save(runner/'seed.json',seed.read_bytes())
+    check(not frozen or mode=='fixed' or (runner/'seed.json').exists(),'Missing frozen seed')
+    hashes={str(p.relative_to(out)):digest(p) for p in runner.rglob('*') if p.is_file()}
+    hashes['tasks.json']=digest(out/'tasks.json')
+    save(out/'state.json',state)
+    save(out/'config.json',dict(settings=cfg,hashes=hashes,swan_id=sid,legacy=legacy))
+
+def cursor(out, cfg, tasks):
+    state=read(out/'state.json')
+    i=state['next']
+    check(type(i)==int and 0<=i<=len(tasks),'Invalid cursor')
+    mode=cfg['MODE']
+    group=out/('full' if mode=='solo' else mode)
+    seed=out/'runner/seed.json'
+    if i:
+        attempt=state['attempt']
+        check('/' not in attempt and attempt.startswith(f"run-{mode}-{cfg['SPLIT']}-{i-1}-") and state['game']==tasks[i-1]['game'],'Cursor mismatch')
+        if cfg['FROZEN_EVAL']=='false':
+            seed=group/attempt/'updated.json'
+            check(digest(seed)==state['checkpointHash'],'Committed checkpoint damaged')
+    return i,group,seed
+
+def run(out, dry, guard):
+    meta=read(out/'config.json')
+    cfg=meta['settings']
+    for rel,sha in meta['hashes'].items():
+        check(digest(out/rel)==sha,'Snapshot changed: '+rel)
+    tasks=read(out/'tasks.json')
+    i,group,seed=cursor(out,cfg,tasks)
+    print(out.name, 'next index', i,'of',len(tasks),'mode',cfg['MODE'],'split',cfg['SPLIT'],flush=True)
+    if seed.exists():
+        h=read(seed)
+        check('TASK' in h and (cfg['MODE']!='full' or 'CTA' in h),'Incomplete checkpoint')
+    check(cfg['EXPERIMENT']==out.name,'Experiment directory name changed')
+    check((Path(os.environ['ALFWORLD_DATA'])/'json_2.1.1'/cfg['SPLIT']).is_dir(),'Missing dataset')
+    if dry: return
+    key=ROOT/'.secrets/swanlab.key'
+    cloud=out/'metrics'/cfg['MODE']/'cloud.json'
+    if cfg['SWANLAB_MODE']=='online':
+        check(key.is_file() and key.stat().st_size,'Missing SwanLab key')
+        if cloud.exists(): check(read(cloud)['id']==meta['swan_id'],'SwanLab Run ID changed')
+        elif i: raise SystemExit('Missing previous cloud.json')
+    checkpoint=group/'harness.json'
+    if seed.exists(): save(checkpoint,seed.read_bytes())
+    elif checkpoint.exists(): checkpoint.rename(group/('uncommitted-'+uuid.uuid4().hex+'.json'))
+    with tempfile.TemporaryDirectory(prefix='embody-job-') as temp:
+        tmp=Path(temp)
+        shutil.copytree(out/'runner/code/src',tmp/'src')
+        shutil.copytree(out/'runner/prompts',tmp/'prompts')
+        for f in ['package.json','node_modules']: (tmp/f).symlink_to('/app/'+f)
+        (tmp/'runs').symlink_to(out.parent)
+        shutil.copyfile(ROOT/'.env',tmp/'.env')
+        for k in ('HOST_UID','HOST_GID','EMBODY_ATTEMPT','EMBODY_UNSEEN_MANIFEST'): os.environ.pop(k,None)
+        os.environ.update(HOME=temp,TMPDIR=temp,EMBODY_EVAL_MANIFEST=str(out/'tasks.json'),
+            EMBODY_CONFIG=str(tmp/'settings.json'),EMBODY_SWAN_KEY=str(key),EMBODY_SWAN_ID=meta['swan_id'])
+        if i<len(tasks):
+            slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE']=='full' else ['TASK'])
+        def note(text):
+            print(text,flush=True)
+            with (out/'status.log').open('a') as log: print(text,file=log)
+        while i<len(tasks):
+            save(tmp/'settings.json',dict(cfg,START=str(i)))
+            log=out/f'episode-{i}.log'
+            if log.exists(): log=out/f'episode-{i}-retry-{uuid.uuid4().hex[:8]}.log'
+            note(f'[{i+1}/{len(tasks)}] START {i} {log.name}')
+            with log.open('xb') as stream:
+                rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
+                    'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
+                    pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
+            if rc or read(out/'state.json')['next']!=i+1:
+                note(f'STOP {i} exit={rc} see {log}')
+                raise SystemExit(rc if rc>0 else 1)
+            note(f'END {i}')
+            i+=1
+        # Also repair a final upload interrupted after the last task commit.
+        if cfg['SWANLAB_MODE'] in ('online','local'):
+            subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
+                cfg['SWANLAB_PROJECT'] or 'embodyrsi',cfg['SWANLAB_MODE']],cwd=tmp,check=True)
+        note(f'FINISHED tasks={i}')
+
+def main():
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=['start','resume'])
+    parser.add_argument('name')
+    parser.add_argument('args',nargs='*')
+    parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--adopt-current',action='store_true',help='Use current code/config for a stopped legacy run')
+    a=parser.parse_args()
+    check(re.fullmatch('[a-zA-Z0-9_-]+',a.name),'Use the run directory name only')
+    out=ROOT/'runs'/a.name
+    check(out.is_dir() and not out.is_symlink(),'Unknown run')
+    check((ROOT/'.env').is_file(),'Missing project .env')
+    guard=lock(out/'.run.lock')
+    check(guard,'This experiment already has a runner')
+    if a.action=='resume' and (out/'config.json').exists():
+        # Use the original coordinator even if the checkout was updated.
+        saved=out/'runner/run_cci.py'
+        check(digest(saved)==read(out/'config.json')['hashes']['runner/run_cci.py'],'Saved runner changed')
+        if Path(__file__).resolve()!=saved.resolve():
+            import runpy
+            runpy.run_path(str(saved))['run'](out,a.dry_run,guard)
+            return
+    if a.action=='start':
+        mode,split,frozen,src=a.args
+        check(not (out/'config.json').exists(),'Already initialized')
+        prepare(out,Path(src),mode,split,frozen=='true',False,False)
+    elif not (out/'config.json').exists():
+        check(a.adopt_current,'Legacy run: preview with --adopt-current --dry-run after stopping its old runner')
+        check(not (out/'state.json').exists(),'Incomplete snapshot, inspect before retrying')
+        check(not any(a.name.encode() in p.read_bytes() for p in Path('/tmp').glob('embody-eval.*/.env')),'Legacy runner may still be active')
+        m=re.match(r'(train|valid|test)_\d+T\d+Z_(full|evolving|fixed|solo)_',a.name)
+        check(m,'Unknown legacy name')
+        phase,mode=m.groups()
+        split={'train':'train','valid':'valid_seen','test':'valid_unseen'}[phase]
+        prepare(out,ROOT,mode,split,phase!='train' or mode in ('fixed','solo'),True,a.dry_run)
+        if a.dry_run: return
+    run(out,a.dry_run,guard)
+
+if __name__=='__main__': main()
