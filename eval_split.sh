@@ -17,7 +17,10 @@ Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json]
   evolving  TASK only from runs/EXPERIMENT/evolving/harness.json
   fixed     TASK baseline without a checkpoint
 A file can be harness.json or a training episode's updated.json.
-All $split tasks, frozen harness, separate runs/${phase}_* output.
+All $split tasks, separate runs/${phase}_* output.
+On train, full and evolving update their own harness after each episode.
+Omit the checkpoint for fresh training. A supplied checkpoint seeds a new run
+from task 0. fixed and solo stay frozen, as do valid_seen and valid_unseen.
 HELP
 }
 die() { echo "$*" >&2; exit 1; }
@@ -26,16 +29,27 @@ if [[ ${1:-} == --dry-run ]]; then dry=1; shift; fi
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
   fixed) [[ $# == 1 ]] || die "fixed takes no harness" ;;
-  full|solo|evolving) [[ $# == 2 && -n ${2:-} ]] || { usage >&2; exit 2; } ;;
+  full|solo|evolving)
+    if [[ $split == train && $1 != solo && $# == 1 ]]; then
+      : # Start training without a seed checkpoint.
+    elif [[ $# != 2 || -z ${2:-} ]]; then
+      usage >&2; exit 2
+    fi ;;
   *) usage >&2; exit 2 ;;
 esac
 mode=$1
+frozen=true
+if [[ $split == train && ( $mode == full || $mode == evolving ) ]]; then
+  frozen=false
+fi
 group=$mode
 if [[ $mode == solo ]]; then group=full; fi
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=''
 label=baseline
-if [[ $mode != fixed ]]; then
+if [[ $frozen == false && $# == 1 ]]; then
+  label=scratch
+elif [[ $mode != fixed ]]; then
   if [[ $2 =~ ^[a-zA-Z0-9_-]+$ ]]; then
     label=$2
     src="$root/runs/$label/$group/harness.json"
@@ -99,13 +113,13 @@ grep -q EMBODY_EVAL_MANIFEST "$tmp/code/src/world.py" || die "world.py lacks ful
 cp .env "$tmp/base"
 make_env() {
   cat "$tmp/base" > "$tmp/.env"
-  printf '\nMODE=%s\nEXPERIMENT=%s\nSPLIT=%s\nFROZEN_EVAL=true\nSTART=%s\nEPISODES=1\n' "$mode" "$name" "$split" "$1" >> "$tmp/.env"
+  printf '\nMODE=%s\nEXPERIMENT=%s\nSPLIT=%s\nFROZEN_EVAL=%s\nSTART=%s\nEPISODES=1\n' "$mode" "$name" "$split" "$frozen" "$1" >> "$tmp/.env"
 }
 make_env 0
 if grep -Eq '^SWANLAB_MODE=online[[:space:]]*$' "$tmp/.env"; then
   [[ -s .secrets/swanlab.key ]] || die "Missing SwanLab key"
 fi
-echo "mode=$mode split=$split tasks=$count checkpoint=${src:-none}"
+echo "mode=$mode split=$split tasks=$count frozen=$frozen checkpoint=${src:-none}"
 echo "output=$out"
 if (( dry )); then exit 0; fi
 mkdir -p "$RUNS_PATH"
@@ -114,9 +128,15 @@ mkdir "$out/$group"
 cp "$tmp/tasks.json" "$out/"
 if [[ -n $src ]]; then
   cp "$tmp/harness.json" "$out/$group/harness.json"
-  chmod 400 "$out/$group/harness.json"
+  if [[ $frozen == false ]]; then
+    cp "$tmp/harness.json" "$out/initial-harness.json"
+    chmod 400 "$out/initial-harness.json"
+    sha256sum "$out/initial-harness.json" > "$out/checkpoint.sha256"
+  else
+    chmod 400 "$out/$group/harness.json"
+    sha256sum "$out/$group/harness.json" > "$out/checkpoint.sha256"
+  fi
   printf '%s\n' "$src" > "$out/source.txt"
-  sha256sum "$out/$group/harness.json" > "$out/checkpoint.sha256"
 fi
 export EMBODY_EVAL_MANIFEST="$out/tasks.json"
 errors=0
