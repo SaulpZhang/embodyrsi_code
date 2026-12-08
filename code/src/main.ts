@@ -1,3 +1,4 @@
+import {normalizeSkillNames} from "./skill-names.ts";
 import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
 import { restore, materialize, type View } from "./harness.ts";
@@ -112,6 +113,11 @@ async function episode(index:number) {
         await ask(role,"reflect",{previous,plan:globalPlan,won:state.won,
           success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
         updated[role]=snapshot(role);
+        for(const change of normalizeSkillNames(updated[role])) {
+          const type=change.reason ? "skill_name_warning" : "skill_directory_renamed";
+          record({role,phase:"reflect",type,...change});
+          console.log(role,type,JSON.stringify(change));
+        }
         materialize(dir+"/"+role+"/next",updated[role]);
       }
       writeFileSync(dir+"/updated.json",JSON.stringify(updated,null,2));

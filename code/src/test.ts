@@ -1,3 +1,4 @@
+import "./skill-names.test.ts";
 import "./actions.test.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
