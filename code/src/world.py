@@ -26,10 +26,21 @@ def thread_failure(args):
 
 def run(split, index, out):
     root = Path(os.environ["ALFWORLD_DATA"]) / "json_2.1.1" / split
-    paths = sorted(p for p in root.glob("*/*/traj_data.json")
-                   if "Sliced" not in str(p) and "movable" not in str(p))
-    random.Random(42).shuffle(paths)
-    data = json.loads(paths[index].read_text())
+    manifest = os.environ.get("EMBODY_UNSEEN_MANIFEST")
+    if split == "valid_unseen" and manifest:
+        entry = json.loads(Path(manifest).read_text())[index]
+        path = root / entry["path"]
+        if entry["index"] != index or root.resolve() not in path.resolve().parents:
+            raise ValueError("Invalid valid_unseen manifest entry")
+        data = json.loads(path.read_text())
+        if data["task_id"] != entry["game"]:
+            raise ValueError("Dataset no longer matches the evaluation manifest")
+    else:
+        paths = sorted(p for p in root.glob("*/*/traj_data.json")
+                       if "Sliced" not in str(p) and "movable" not in str(p))
+        random.Random(42).shuffle(paths)
+        path = paths[index]
+        data = json.loads(path.read_text())
     scene = data["scene"]
     env = ThorEnv(build_path=os.environ["THOR_BIN"],
                   player_screen_width=FRAME_SIZE, player_screen_height=FRAME_SIZE)
@@ -41,7 +52,7 @@ def run(split, index, out):
             raise RuntimeError(event.metadata["errorMessage"])
         rewards = Path(alfworld.__file__).parent / "agents/config/rewards.json"
         env.set_task(data, SimpleNamespace(reward_config=str(rewards)), reward_type="sparse")
-        controller = OracleAgent(env, data, str(paths[index].parent), load_receps=False, debug=False)
+        controller = OracleAgent(env, data, str(path.parent), load_receps=False, debug=False)
         # Scene exploration moves the camera. Return to the dataset start pose.
         event = env.step(dict(scene["init_action"]))
         if not event.metadata["lastActionSuccess"]:
