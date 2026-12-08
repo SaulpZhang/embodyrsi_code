@@ -24,7 +24,8 @@ export function config(path = ".env") {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw Error("Invalid experiment name");
   if (!["fixed","evolving","full","solo"].includes(mode)) throw Error("Invalid MODE");
   if (!["train","valid_seen","valid_unseen"].includes(split)) throw Error("Invalid SPLIT");
-  if (mode === "solo" && split === "train") throw Error("solo requires an evaluation split");
+  const frozenEval = env.FROZEN_EVAL === "true";
+  if (mode === "solo" && split === "train" && !frozenEval) throw Error("solo requires an evaluation split");
   function endpoint(role: Role) {
     const baseUrl = required(role + "_BASE_URL");
     if (!/^https?:$/.test(new URL(baseUrl).protocol)) throw Error("Bad endpoint");
@@ -40,7 +41,7 @@ export function config(path = ".env") {
   if(!Number.isSafeInteger(sampling.maxOutput)||sampling.maxOutput<1||sampling.maxOutput>32768 ||
      !(sampling.temperature>=0 && sampling.temperature<=2) ||
      !(sampling.repetitionPenalty>0 && sampling.repetitionPenalty<=2)) throw Error("Invalid sampling parameters");
-  return {sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
+  return {frozenEval,sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
     steps: integer("MAX_STEPS"), calls: required("MAX_CALLS")==="unlimited" ? Infinity : integer("MAX_CALLS"),
     TASK: endpoint("TASK"), CTA: mode === "full" ? endpoint("CTA") : undefined};
 }

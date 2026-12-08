@@ -26,7 +26,7 @@ if (test) {
 
 async function episode(index:number) {
   const started=performance.now();
-  const learn = !offline && cfg.split === "train" && cfg.mode !== "fixed";
+  const learn = !offline && !cfg.frozenEval && cfg.split === "train" && cfg.mode !== "fixed";
   const group = "runs/" + cfg.name + "/" + (cfg.mode === "solo" ? "full" : cfg.mode);
   const batchId=!test && cfg.count===1 ? process.env.EMBODY_ATTEMPT : undefined;
   if(batchId && !/^[0-9a-f-]{36}$/.test(batchId)) throw Error("Invalid attempt id");

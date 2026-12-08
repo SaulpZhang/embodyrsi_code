@@ -26,12 +26,15 @@ def thread_failure(args):
 
 def run(split, index, out):
     root = Path(os.environ["ALFWORLD_DATA"]) / "json_2.1.1" / split
-    manifest = os.environ.get("EMBODY_UNSEEN_MANIFEST")
-    if split == "valid_unseen" and manifest:
+    manifest = os.environ.get("EMBODY_EVAL_MANIFEST")
+    if not manifest and split == "valid_unseen":
+        # Older eval_unseen.sh processes can still be running during an upgrade.
+        manifest = os.environ.get("EMBODY_UNSEEN_MANIFEST")
+    if manifest:
         entry = json.loads(Path(manifest).read_text())[index]
         path = root / entry["path"]
         if entry["index"] != index or root.resolve() not in path.resolve().parents:
-            raise ValueError("Invalid valid_unseen manifest entry")
+            raise ValueError("Invalid evaluation manifest entry")
         data = json.loads(path.read_text())
         if data["task_id"] != entry["game"]:
             raise ValueError("Dataset no longer matches the evaluation manifest")
