@@ -3,9 +3,9 @@ import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
 import { restore, materialize, type View } from "./harness.ts";
 import { plan, choose, type Ask } from "./protocol.ts";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { config, mind, type Role } from "./agents.ts";
 import assert from "node:assert/strict";
@@ -18,11 +18,23 @@ const command = process.argv[2] ?? "run";
 const offline = command === "offline";
 const test = command !== "run";
 if (test) {
-  cfg.name = "test-" + randomUUID();
   cfg.count = 1;
   cfg.steps = offline ? 1 : 2;
   cfg.calls = 32;
   if (!offline && (!["fixed","full"].includes(cfg.mode) || cfg.split !== "train")) throw Error("smoke requires fixed or full on train");
+}
+
+// CCI and batch.sh already reserve a single directory for their whole batch.
+if (test || (!process.env.EMBODY_CONFIG && !process.env.EMBODY_ATTEMPT)) {
+  const group = cfg.mode === "solo" ? "full" : cfg.mode;
+  const source = ["runs", cfg.name, group, "harness.json"].join("/");
+  cfg.name = execFileSync("python", ["src/run_name.py", cfg.mode], {encoding:"utf8"}).trim();
+  console.log("output=runs/" + cfg.name);
+  if (!test && cfg.mode !== "fixed" && existsSync(source)) {
+    const target = ["runs", cfg.name, group].join("/");
+    mkdirSync(target);
+    copyFileSync(source, target + "/harness.json");
+  }
 }
 
 async function episode(index:number) {

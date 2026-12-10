@@ -115,7 +115,7 @@ def prepare(out, source, mode, split, frozen, legacy, dry):
     hashes={str(p.relative_to(out)):digest(p) for p in runner.rglob('*') if p.is_file()}
     hashes['tasks.json']=digest(out/'tasks.json')
     save(out/'state.json',state)
-    save(out/'config.json',dict(settings=cfg,hashes=hashes,swan_id=sid,legacy=legacy))
+    save(out/'config.json',dict(settings=cfg,hashes=hashes,swan_id=sid,legacy=legacy,numbered_retries=not legacy))
 
 def cursor(out, cfg, tasks):
     state=read(out/'state.json')
@@ -159,7 +159,16 @@ def commit_thor_failure(out, attempt, i, game, logs):
                                 checkpointHash=None, failure=failure))
 
 
-def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
+def episode_log(out, index):
+    log = out/f'episode-{index}.log'
+    retry = 0
+    while log.exists():
+        retry += 1
+        log = out/f'episode-{index}_retry_{retry}.log'
+    return log
+
+
+def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, resume=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
     for rel,sha in meta['hashes'].items():
@@ -206,7 +215,9 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
     if seed.exists():
         h=read(seed)
         check('TASK' in h and (cfg['MODE']!='full' or 'CTA' in h),'Incomplete checkpoint')
-    check(cfg['EXPERIMENT']==out.name,'Experiment directory name changed')
+    original = cfg['EXPERIMENT']
+    suffix = re.fullmatch(re.escape(original) + r'_retry_([1-9]\d*)', out.name)
+    check(out.name == original or (meta.get('numbered_retries') and suffix), 'Experiment directory name changed')
     check((Path(os.environ['ALFWORLD_DATA'])/'json_2.1.1'/cfg['SPLIT']).is_dir(),'Missing dataset')
     if dry: return
     key=ROOT/'.secrets/swanlab.key'
@@ -215,6 +226,17 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
         check(key.is_file() and key.stat().st_size,'Missing SwanLab key')
         if cloud.exists(): check(read(cloud)['id']==meta['swan_id'],'SwanLab Run ID changed')
         elif i: raise SystemExit('Missing previous cloud.json')
+    if resume and meta.get('numbered_retries') and i < len(tasks):
+        count = int(suffix[1]) + 1 if suffix else 1
+        target = out.with_name(f'{original}_retry_{count}')
+        check(not os.path.lexists(target), 'Retry directory already exists: ' + str(target))
+        # Move the locked run as one unit. The saved configuration retains its original ID.
+        out.rename(target)
+        group = target/group.relative_to(out)
+        seed = target/seed.relative_to(out)
+        out = target
+        print('output=' + str(out), flush=True)
+    cfg['EXPERIMENT'] = out.name
     checkpoint=group/'harness.json'
     if seed.exists(): save(checkpoint,seed.read_bytes())
     elif checkpoint.exists(): checkpoint.rename(group/('uncommitted-'+uuid.uuid4().hex+'.json'))
@@ -252,8 +274,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
             pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
             before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
             save(tmp/'settings.json',dict(cfg,START=str(i)))
-            log=out/f'episode-{i}.log'
-            if log.exists(): log=out/f'episode-{i}-retry-{uuid.uuid4().hex[:8]}.log'
+            log = episode_log(out, i)
             note(f'[{i+1}/{len(tasks)}] START {i} {log.name}')
             with log.open('xb') as stream:
                 rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
@@ -266,14 +287,14 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
                 if failed is not None:
                     failures.append(log.name)
                     if len(failures) == 1:
-                        note(f'RETRY {i} THOR observation lost, see {log}')
+                        note(f'RETRY {i} THOR observation lost, see {log.name}')
                         continue
                     commit_thor_failure(out, failed, i, tasks[i]['game'], failures)
-                    note(f'FAILED {i} THOR retry exhausted, see {log}')
+                    note(f'FAILED {i} THOR retry exhausted, see {log.name}')
                     failures = []
                     i += 1
                     continue
-                note(f'STOP {i} exit={rc} see {log}')
+                note(f'STOP {i} exit={rc} see {log.name}')
                 raise SystemExit(rc if rc>0 else 1)
             failures = []
             note(f'END {i}')
@@ -313,12 +334,17 @@ def main():
     if a.action=='resume' and (out/'config.json').exists():
         # Use the original coordinator even if the checkout was updated.
         saved=out/'runner/run_cci.py'
-        check(digest(saved)==read(out/'config.json')['hashes']['runner/run_cci.py'],'Saved runner changed')
+        metadata = read(out/'config.json')
+        check(digest(saved)==metadata['hashes']['runner/run_cci.py'],'Saved runner changed')
         if a.thor_fix or a.context_fix:
             return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix, skill_read=a.skill_read)
         if Path(__file__).resolve()!=saved.resolve():
             import runpy
-            runpy.run_path(str(saved))['run'](out,a.dry_run,guard)
+            saved_run = runpy.run_path(str(saved))['run']
+            if metadata.get('numbered_retries'):
+                saved_run(out, a.dry_run, guard, resume=True)
+            else:
+                saved_run(out, a.dry_run, guard)
             return
     if a.action=='start':
         mode,split,frozen,src=a.args

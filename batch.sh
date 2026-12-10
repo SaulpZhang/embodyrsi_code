@@ -1,11 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-name=${1:?experiment name required}
-[[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]]
+name=$(python3 -B code/src/run_name.py full)
 base="$PWD/runs/$name"
-mkdir -p runs
-mkdir "$base"
+echo "output=$base"
 mkdir "$base/runner"
 cp -r code prompts run.sh "$base/runner/"
 export SWAN_KEY_PATH="$PWD/.secrets/swanlab.key"

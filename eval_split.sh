@@ -4,9 +4,9 @@ set -euo pipefail
 split=${1:-}
 shift
 case "$split" in
-  train) phase=train; entry=eval_train.sh ;;
-  valid_seen) phase=valid; entry=eval_seen.sh ;;
-  valid_unseen) phase=test; entry=eval_unseen.sh ;;
+  train) entry=eval_train.sh ;;
+  valid_seen) entry=eval_seen.sh ;;
+  valid_unseen) entry=eval_unseen.sh ;;
   *) echo "Unsupported evaluation split: $split" >&2; exit 2 ;;
 esac
 usage() {
@@ -17,7 +17,7 @@ Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json]
   evolving  TASK only from runs/EXPERIMENT/evolving/harness.json
   fixed     TASK baseline without a checkpoint
 A file can be harness.json or a training episode's updated.json.
-All $split tasks, separate runs/${phase}_* output.
+All $split tasks, separate runs/MODE_UTC-TIMESTAMP output.
 On train, full and evolving update their own harness after each episode.
 Omit the checkpoint for fresh training. A supplied checkpoint seeds a new run
 from task 0. fixed and solo stay frozen, as do valid_seen and valid_unseen.
@@ -46,16 +46,11 @@ group=$mode
 if [[ $mode == solo ]]; then group=full; fi
 root=$(cd -- "$(dirname -- "$0")" && pwd -P)
 src=''
-label=baseline
-if [[ $frozen == false && $# == 1 ]]; then
-  label=scratch
-elif [[ $mode != fixed ]]; then
+if [[ $mode != fixed && $# == 2 ]]; then
   if [[ $2 =~ ^[a-zA-Z0-9_-]+$ ]]; then
-    label=$2
-    src="$root/runs/$label/$group/harness.json"
+    src="$root/runs/$2/$group/harness.json"
   else
     src=$(realpath -e -- "$2") || die "Checkpoint not found: $2"
-    label=checkpoint
   fi
   [[ -s $src && -f $src ]] || die "Missing checkpoint: $src"
 fi
@@ -72,8 +67,6 @@ unset EMBODY_ATTEMPT
 cp -R code prompts "$tmp/"
 cp run_cci.py "$tmp/"
 ln -s "$root/.secrets" "$tmp/.secrets"
-name="${phase}_$(date -u +%Y%m%dT%H%M%SZ)_${mode}_${label}_$$_$(cut -c1-8 /proc/sys/kernel/random/uuid)"
-out="$RUNS_PATH/$name"
 count=$(python - "$mode" "$src" "$tmp" "$split" <<'PY'
 import base64, json, os, random, sys
 from pathlib import Path
@@ -111,20 +104,17 @@ PY
 unset EMBODY_UNSEEN_MANIFEST
 grep -q EMBODY_EVAL_MANIFEST "$tmp/code/src/world.py" || die "world.py lacks full-split support"
 # Keep model, sampling, budget and SwanLab settings. Never source .env as shell code.
-cp .env "$tmp/base"
-make_env() {
-  cat "$tmp/base" > "$tmp/.env"
-  printf '\nMODE=%s\nEXPERIMENT=%s\nSPLIT=%s\nFROZEN_EVAL=%s\nSTART=%s\nEPISODES=1\n' "$mode" "$name" "$split" "$frozen" "$1" >> "$tmp/.env"
-}
-make_env 0
+cp .env "$tmp/.env"
 if grep -Eq '^SWANLAB_MODE=online[[:space:]]*$' "$tmp/.env"; then
   [[ -s .secrets/swanlab.key ]] || die "Missing SwanLab key"
 fi
+name_args=("$mode")
+if (( dry )); then name_args+=(--dry-run); fi
+name=$(python -B "$tmp/code/src/run_name.py" "${name_args[@]}")
+out="$RUNS_PATH/$name"
 echo "mode=$mode split=$split tasks=$count frozen=$frozen checkpoint=${src:-none}"
 echo "output=$out"
 if (( dry )); then exit 0; fi
-mkdir -p "$RUNS_PATH"
-mkdir "$out"
 mkdir "$out/$group"
 cp "$tmp/tasks.json" "$out/"
 if [[ -n $src ]]; then
@@ -132,10 +122,10 @@ if [[ -n $src ]]; then
   if [[ $frozen == false ]]; then
     cp "$tmp/harness.json" "$out/initial-harness.json"
     chmod 400 "$out/initial-harness.json"
-    sha256sum "$out/initial-harness.json" > "$out/checkpoint.sha256"
+    (cd "$out" && sha256sum initial-harness.json > checkpoint.sha256)
   else
     chmod 400 "$out/$group/harness.json"
-    sha256sum "$out/$group/harness.json" > "$out/checkpoint.sha256"
+    (cd "$out" && sha256sum "$group/harness.json" > checkpoint.sha256)
   fi
   printf '%s\n' "$src" > "$out/source.txt"
 fi

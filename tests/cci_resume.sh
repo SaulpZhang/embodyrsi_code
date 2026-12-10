@@ -47,20 +47,33 @@ INJECT=1 ./eval_train.sh full > full.log 2>&1 & one=$!
 ./eval_train.sh evolving > evolving.log 2>&1 & two=$!
 wait "$one" && exit 2
 wait "$two"
-dir=$(echo runs/train_*_full_*)
+dir=$(echo runs/full_*)
+[[ "$dir" =~ ^runs/full_[0-9]{8}T[0-9]{6}Z$ ]]
 test -f "$dir/full/harness.json"
 test "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["next"])' "$dir/state.json")" = 1
 ! grep -r -q dummy-not-for-snapshot "$dir/runner" "$dir/config.json"
 echo 'broken' > "$dir/full/harness.json"
 echo 'changed' > code/src/main.ts
 sed -i 's/MAX_STEPS=50/MAX_STEPS=1/' .env
+./resume.sh "${dir#runs/}" --dry-run
+test -d "$dir"
+if INJECT=1 ./resume.sh "${dir#runs/}" > retry-first.log 2>&1; then exit 4; fi
+original="$dir"
+dir="${original}_retry_1"
+test -f "$dir/episode-1_retry_1.log"
 ./resume.sh "${dir#runs/}" > retry.log 2>&1 & retry=$!
-sleep 1
+dir="${original}_retry_2"
+for _ in {1..100}; do
+  [[ -d $dir ]] && break
+  sleep 0.05
+done
+test -d "$dir"
 if ./resume.sh "${dir#runs/}" --dry-run > dup.log 2>&1; then exit 3; fi
 grep 'already has' dup.log
 wait "$retry"
-test "$(find "$dir/full" -name attempt.json|wc -l)" = 4
-test "$(find "$dir" -name 'episode-1*.log'|wc -l)" = 2
+test -f "$dir/episode-1_retry_2.log"
+test "$(find "$dir/full" -name attempt.json|wc -l)" = 5
+test "$(find "$dir" -name 'episode-1*.log'|wc -l)" = 3
 grep '"maxSteps":50' "$dir"/full/run-full-train-2-*/events.jsonl
 ./resume.sh "${dir#runs/}" --dry-run
 grep 'slot' runs/*/episode-0.log

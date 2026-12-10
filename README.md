@@ -6,7 +6,7 @@
     ./run.sh check       # TypeScript
     ./run.sh test        # 断网协议、工具和 Skill 加载测试
     ./run.sh offline     # 断网真实 Unity 高层导航并比较 RGB
-    ./run.sh smoke       # 使用实际 vLLM 跑两步，独立 test-* 目录
+    ./run.sh smoke       # 使用实际 vLLM 跑两步，独立的模式时间戳目录
     ./run.sh run         # 按 .env 运行
 
 ## 角色和交互
@@ -31,12 +31,12 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 - history 支持按观察序号回看计划、每轮建议、原提议、最终执行、变化及结果。inspect_scene 取对应 RGB 和当时可用动作。
 - 两个角色都使用 Pi 自带的 read、write、edit、bash、grep、find、ls。每次调用由容器中的受信任调度器启动对应角色的 chroot 子进程，降权至独立 UID，使用 seccomp 禁用网络 socket。两个根目录独立，工作目录为 /work。可运行 Python、Node.js 和 TypeScript。只有调度器访问 vLLM 和环境。工具子进程不加载 .env、项目目录、数据集或对方目录。
 - 训练时每个角色可自行维护 AGENTS.md、记忆、多个 skills/<名称>/SKILL.md 和脚本。下一回合注入 AGENTS.md，Pi 原生加载器只扫描该角色自己的技能快照。SKILL.md 需带 YAML 头，name 与目录名一致，description 说明适用情境。Pi 在系统提示中列出名称、描述和沙箱路径，正文由模型按需 read。Task 与 CTA 可以有同名但不同内容的 Skill。events.jsonl 记录加载结果、诊断和工具调用。禁止自动执行工作区扩展。initial、next 为可读快照。harness.json 使用 base64 保存普通文件，跳过链接和特殊文件，单文件写入上限 16 MiB，每角色检查点上限 64 MiB。评估时允许临时修改，结束后丢弃。旧版 QuickJS 函数体仅迁移为源码，需改写为独立脚本才能运行。
-- 用 ./batch.sh 新实验名 启动 40 个 full 训练任务，每次独立启动容器并加载上一成功写入的检查点。固定镜像和源码副本，按序号 0 到 39，50 步、模型调用不限、单次审查。status.log 标记进程结束或错误，连续三次运行异常时停止。END 不代表环境任务成功，任务成功以 events.jsonl 末行 won 为准。
+- 用 ./batch.sh 启动 40 个 full 训练任务，每次独立启动容器并加载上一成功写入的检查点。固定镜像和源码副本，按序号 0 到 39，50 步、模型调用不限、单次审查。status.log 标记进程结束或错误，连续三次运行异常时停止。END 不代表环境任务成功，任务成功以 events.jsonl 末行 won 为准。
 
 ## 配置与结果
 
 - 正式运行、smoke 和 offline 强制读取根目录 .env。TASK 和 CTA 的 MODEL、BASE_URL、API_KEY、THINKING 分别设置。默认均为 Qwen/Qwen3.5-9B 和 http://localhost:8000/v1，密钥为空。Pi 以 EMPTY 作 SDK 占位值。THINKING 对应 vLLM 的 enable_thinking，其他服务可删掉这行。需要支持流式 Chat Completions、图片和工具调用。
-- MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。更换独立实验请换 EXPERIMENT，不要并发写同一组。
+- MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。Docker 单独运行时，EXPERIMENT 可指定已有源实验以读取 harness，输出自动写入新目录。
 - 官方任务路径排序后用种子 42 打乱，排除切片和移动容器。START 从 0 开始，连续跑 EPISODES 个任务，重新运行需自行调整 START。使用官方目标判定。可交互动作借助可见物体类别、编号和属性，属于带交互提示的视觉实验。
 - Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供当前合法动作。空白的规划或审查也会仅用文本重试一次。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
 - MAX_STEPS 控制环境步数，MAX_CALLS 控制两者合计模型轮数，包含工具续答和反思。MAX_CALLS=unlimited 同时取消回合和单次提示的模型调用次数限制。配置正整数时单次提示最多 4 次调用，最后一次要求直接回答。当前默认每任务最多 50 步，模型调用不限次。两个 Pi 会话各自开启原生自动压缩。32,768 token 窗口下，超过 24,576 tokens 时触发，目标保留最近约 8,192 tokens 的原文，更早的历史生成摘要。原始消息和图片保存在各自的 sessions/，可用工具回查。events.jsonl 分角色保存 compaction_start、compaction_end，成功时 result.summary 是摘要。Pi 内部摘要请求独立于常规 Agent 调用，未计入 MAX_CALLS 和汇总 tokens。各组实际 token 数可能不同。
@@ -113,7 +113,11 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 ./resume.sh <runs下的目录名>
 ```
 
-新实验的 runner/ 保存源代码、提示词和启动器，config.json 保存非密钥设置、清单校验值和 SwanLab ID。恢复前准备好原来的模型和项目 .env、.secrets/swanlab.key。只恢复自己信任的实验，恢复时会执行其中的代码。保持目录名不变。
+新实验统一命名为 `runs/<模式>_<UTC时间戳>`，例如 `full_20261210T113342Z`。CCI 数据集划分记录在 `config.json` 的 `settings.SPLIT`。同模式并发启动遇到同秒占用时等待下一秒。
+
+新实验通过 `resume.sh` 续跑未完成的任务时，原目录整体改名为 `full_20261210T113342Z_retry_1`，再次恢复为 `full_20261210T113342Z_retry_2`。后续恢复和引用 harness 时使用最新目录名。预览、已完成实验的指标补传和旧版目录沿用原路径。单个任务的重试日志按 `episode-17_retry_1.log` 编号，自动重试只递增任务日志编号。
+
+新实验的 runner/ 保存源代码、提示词和启动器，config.json 保存非密钥设置、清单校验值和 SwanLab ID。恢复前准备好原来的模型和项目 .env、.secrets/swanlab.key。只恢复自己信任的实验，恢复时会执行其中的代码。请使用启动器输出的目录名。
 
 state.json 的 next 为下一任务的零基索引。每轮保存结果和训练快照后原子更新进度，正常失败也算完成。异常退出会暂停批次。重新运行 resume.sh 从最近提交的 updated.json 或初始副本重建工作区，丢弃未提交更新，重跑中断任务。重试单独保存日志，所有已启动尝试计入分母。最后一轮已提交但上报中断时，恢复只补指标。运行 tests/cci_resume.sh 可在独立临时目录模拟进程退出和恢复，使用真实沙箱，无需模型。
 
