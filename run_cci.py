@@ -1,4 +1,5 @@
 """CCI serial runner. One checkpoint transaction per episode, one private box pair per process."""
+from contextlib import contextmanager
 import argparse, fcntl, hashlib, json, os, pwd, re, shutil, subprocess, sys, tempfile, uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -173,6 +174,51 @@ def episode_log(out, index):
     return log
 
 
+@contextmanager
+def live_console(tmp, out, cfg, pending):
+    # Keep the simulator writing directly to its original log. A slow SDK
+    # cannot backpressure the simulator or hold its checkpoint/UID locks.
+    proc = None
+    control = tmp/'console.jsonl'
+    project = cfg.get('SWANLAB_PROJECT') or 'embodyrsi'
+    if pending and cfg['SWANLAB_MODE']=='online' and (tmp/'src/live.py').is_file():
+        subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
+                        project,'prepare'], cwd=tmp,check=True)
+        control.touch(mode=0o600)
+        try:
+            with (out/'swanlab-relay.log').open('ab') as log:
+                proc=subprocess.Popen(['/opt/swan/bin/python','-Bu','src/live.py',str(out),
+                    cfg['MODE'],project,str(control),str(os.getpid())],
+                    cwd=tmp,stdout=log,stderr=subprocess.STDOUT)
+        except OSError as exc:
+            print('SwanLab relay unavailable, using task-level sync:',exc,flush=True)
+
+    def send(kind, value=''):
+        if proc is None or proc.poll() is not None:
+            return False
+        try:
+            with control.open('ab') as f:
+                f.write((json.dumps([kind,value])+'\n').encode())
+            return True
+        except OSError as exc:
+            print('SwanLab relay stopped:',exc,flush=True)
+            proc.terminate()
+            return False
+
+    try:
+        yield send
+    finally:
+        if proc is not None:
+            send('stop')
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.returncode:
+                print('SwanLab live relay failed. Local logs retained. See swanlab-relay.log',flush=True)
+
+
 def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, resume=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
@@ -284,9 +330,12 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         if pending:
             slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE']=='full' else ['TASK'])
         def note(text):
+            send('note',text)
             print(text,flush=True)
             with (out/'status.log').open('a') as log: print(text,file=log)
+        started=False
         def run_split(settings, tasks, i, progress):
+            nonlocal started
             cfg = dict(settings, EXPERIMENT=out.name)
             phase = cfg['SPLIT']
             os.environ['EMBODY_EVAL_MANIFEST'] = str(progress/'tasks.json')
@@ -296,10 +345,18 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             while i<len(tasks):
                 pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
                 before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
-                save(tmp/'settings.json',dict(cfg,START=str(i)))
+                # Only rotate after the last attempt's log and status are complete.
+                if started:
+                    send('commit')
+                started=True
                 log = episode_log(progress, i)
                 note(f'[{phase}] [{i+1}/{len(tasks)}] START {i} {log.name}')
                 with log.open('xb') as stream:
+                    live=send('file',str(log.relative_to(out)))
+                    # The relay owns the online SDK. Node still publishes the
+                    # original local dashboard and attempt counters per task.
+                    save(tmp/'settings.json',dict(cfg,START=str(i),
+                         SWANLAB_MODE='local' if live else cfg['SWANLAB_MODE']))
                     rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
                         'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
                         pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
@@ -324,20 +381,23 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
                 i+=1
             note(f'[{phase}] COMPLETE tasks={i}')
 
-        if i < len(tasks):
-            run_split(cfg, tasks, i, out)
-        if unseen:
-            # Reconstruct the last committed training harness, including after a crash.
-            end, _, final_seed = cursor(out, cfg, tasks)
-            check(end == len(tasks), 'Incomplete training cursor')
-            if cfg['MODE'] != 'fixed':
-                check(final_seed.is_file(), 'Missing final training harness')
-                save(checkpoint, final_seed.read_bytes())
-            run_split(*unseen, out/'valid_unseen')
+        with live_console(tmp,out,cfg,pending) as send:
+            if i < len(tasks):
+                run_split(cfg, tasks, i, out)
+            if unseen:
+                # Reconstruct the last committed training harness, including after a crash.
+                end, _, final_seed = cursor(out, cfg, tasks)
+                check(end == len(tasks), 'Incomplete training cursor')
+                if cfg['MODE'] != 'fixed':
+                    check(final_seed.is_file(), 'Missing final training harness')
+                    save(checkpoint, final_seed.read_bytes())
+                run_split(*unseen, out/'valid_unseen')
+            send('note',f'Completed {out.name}, finalizing metrics')
         # Also repair a final upload interrupted after the last task commit.
         if cfg['SWANLAB_MODE'] in ('online','local'):
             subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
                 cfg['SWANLAB_PROJECT'] or 'embodyrsi',cfg['SWANLAB_MODE']],cwd=tmp,check=True)
+
         note(f'FINISHED tasks={len(tasks)}' + (f' valid_unseen={len(unseen_tasks)}' if unseen else ''))
 
 def main():

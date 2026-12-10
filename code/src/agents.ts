@@ -105,6 +105,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   async function submit(proposal:Proposal){
     if(!handler || pending) throw Error("Only one submission per turn");
     pending=proposal;
+    if(selecting) console.log(role,phase,proposal.command,"reason:",proposal.reason);
     try{
       const result=await handler(proposal);
       const data=result.data as {phase?:string};
@@ -292,7 +293,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       if (handler && proposal) {
         const text=[proposal.reason,proposal.command].filter(Boolean).join("\n");
         log({role,phase,frame,text,proposal,calls:budget.calls-start});
-        console.log(role,phase,proposal.command);
+        if(!selecting) console.log(role,phase,proposal.command);
         return text;
       }
       if (handler || selecting) throw Error("No tool submission: "+(session.agent.state.errorMessage || phase));

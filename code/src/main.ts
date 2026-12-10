@@ -98,6 +98,8 @@ async function episode(index:number) {
       steps++;
       state=await observe();
       const next=view();
+      console.log("THOR",steps,JSON.stringify({action,success:next.success,feedback:next.feedback,
+        error:next.errorMessage,held:next.held,progress:[next.goal_conditions_met,next.goal_conditions_total],won:next.won}));
       history.push(next);
       return next;
     };

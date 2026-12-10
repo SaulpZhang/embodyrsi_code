@@ -88,3 +88,32 @@ with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
         assert all(set(c.args[0])=={phase+"/successes",phase+"/success_rate"} for c in group)
     print("PASS six metrics only, per-phase task count on x axis")
     print("PASS SwanLab online settings, run ID reuse, split counters and incremental upload (mock transport)")
+
+    from live import follow, redactor
+    from io import BytesIO
+    key=Path("test.key")
+    key.write_text("fake-swan-key")
+    env=Path("fixture.env")
+    env.write_text("MODEL_API_KEY=fake-model-key\n")
+    clean=redactor(key,env)
+    (root/"episode.log").write_bytes(b"fake-swan-key fake-model-key\nBearer fake-token")
+    control=BytesIO(b'["note","START"]\n["file","episode.log"]\n["commit",""]\n["stop",""]\n')
+    lines=[]
+    def stream():
+        more=follow(control,root,clean,os.getppid(),lambda line,flush:lines.append(line))
+        assert more==(len(lines)==3 and not stream.called)
+        stream.called=True
+        return list(points(root,"full"))
+    stream.called=False
+    sdk.init.side_effect=lambda **kw: SimpleNamespace(id=kw["id"],name=original.name)
+    for _ in range(2):
+        sync(root,"full","embodyrsi",sdk=sdk,live=stream)
+    assert lines==["START","[REDACTED] [REDACTED]","Bearer [REDACTED]"]
+    state=json.loads((root/"metrics/full/cloud.json").read_text())
+    assert state["requested_name"]==root.name and state["display_name"]==original.name
+    assert state["id"]==ids[0] and sdk.log.call_count==9
+    add("train",5,"next",True)
+    sync(root,"full","embodyrsi",sdk=sdk,live=lambda:list(points(root,"full")))
+    push()
+    assert sdk.log.call_count==10 and sdk.log.call_args.kwargs["step"]==7
+    print("PASS live terminal redaction, resumed display name, no duplicate metrics after final sync")
