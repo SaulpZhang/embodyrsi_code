@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。Task 和 CTA 在初始观察、决策、审核和复盘时可见 get_goal_conditions_met() 返回的当前满足数 goal_conditions_met 与总数 goal_conditions_total。计数可回退，不提供具体未满足条件或原因。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 基于 ALFWorld OracleAgent 原生候选生成，使用下文的名称和放置语法修复。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。Task 和 CTA 在初始观察、决策、审核和复盘时可见 get_goal_conditions_met() 返回的当前满足数 goal_conditions_met 与总数 goal_conditions_total。计数可回退，不提供具体未满足条件或原因。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
 
 set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会传给 CTA，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
 
@@ -96,7 +96,7 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 新任务启动时，alfworld_parser.py 检查 ALFWorld 是否会把 sofa 1 解析为 sof1。仅在检测到该问题时，在本次 Python 进程中替换物体列表解析函数，只移除名称前的冠词。房间介绍和当前视野共用此修复，候选动作仍由 OracleAgent 生成。已启动的实验快照和已安装的 ALFWorld 文件不变。
 
-程序不校验候选列表、不改写命令、不自动靠近或恢复站位、不补做动作或重试。原生控制器自行解析命令，一个高层命令可能包含多个 THOR 操作。原生候选列表和解析器可能不一致，例如该版本可能无法识别列表中的 move … to …。程序不会将它替换成 put … in/on …。
+程序不校验候选列表、不改写命令、不自动靠近或恢复站位、不补做动作或重试。原生控制器自行解析命令，一个高层命令可能包含多个 THOR 操作。ThorOracleAgent 在生成候选时将放置模板改为解析器支持的 put … in/on …，保留原物品、目标、编号与列表顺序。若模型自行提交 move … to …，该命令仍原样交给原生 step。
 
 当原始反馈为 Nothing happens.，工具保留 feedback、最新 commands 和图像，返回 executed=true、success=false，在 errorMessage 中保留本次 THOR 错误（如有）并提示从最新列表选择一个正确动作重新提交。后续选择由 Agent 决定。success 仅表示控制器反馈未报告上述失败或空反馈，任务是否完成看 won。旧实验默认沿用已有 runner 快照。
 

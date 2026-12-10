@@ -12,10 +12,9 @@ pipe = os.fdopen(os.dup(1), "w")
 os.dup2(2, 1)
 import cv2
 import alfworld
-from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
 from oracle_adapter import result_error
-from alfworld_parser import install_parser_fix
+from alfworld_parser import ThorOracleAgent, install_parser_fix
 
 FRAME_SIZE = 512
 
@@ -57,7 +56,7 @@ def run(split, index, out):
             raise RuntimeError(event.metadata["errorMessage"])
         rewards = Path(alfworld.__file__).parent / "agents/config/rewards.json"
         env.set_task(data, SimpleNamespace(reward_config=str(rewards)), reward_type="sparse")
-        controller = OracleAgent(env, data, str(path.parent), load_receps=False, debug=False)
+        controller = ThorOracleAgent(env, data, str(path.parent), load_receps=False, debug=False)
         # Scene exploration moves the camera. Return to the dataset start pose.
         event = env.step(dict(scene["init_action"]))
         if not event.metadata["lastActionSuccess"]:

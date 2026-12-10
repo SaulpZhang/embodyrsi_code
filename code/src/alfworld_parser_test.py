@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from alfworld.agents.controller import OracleAgent
 from alfworld.agents.utils import misc
-from alfworld_parser import install_parser_fix, parse_objects
+from alfworld_parser import ThorOracleAgent, install_parser_fix, parse_objects
 
 
 class ObjectNames(unittest.TestCase):
@@ -31,6 +31,26 @@ class ObjectNames(unittest.TestCase):
             self.assertNotIn("go to sof1", commands)
             self.assertIn("take spatula 1 from countertop 1", commands)
             self.assertIn("take mug 1 from countertop 1", commands)
+
+
+class PlacementCandidates(unittest.TestCase):
+    def test_only_placement_template_changes(self):
+        agent = ThorOracleAgent.__new__(ThorOracleAgent)
+        agent.intro = "You see a countertop 12, and a microwave 1."
+        agent.curr_recep = "countertop 12"
+        agent.frame_desc = "You see a mug 2."
+        agent.feedback = ""
+        agent.inventory = []
+        self.assertEqual(agent.get_admissible_commands(), OracleAgent.get_admissible_commands(agent))
+        self.assertIs(ThorOracleAgent.step, OracleAgent.step)
+        for obj in ("newspaper 1", "mug 23", "sliced-apple 12"):
+            agent.inventory = [obj]
+            expected = OracleAgent.get_admissible_commands(agent)
+            put = f"put {obj} in/on countertop 12"
+            expected[expected.index(f"move {obj} to countertop 12")] = put
+            self.assertEqual(agent.get_admissible_commands(), expected)
+            self.assertEqual(agent.parse_command(put), dict(action=agent.Action.PUT,
+                             obj=obj, rel="in/on", tar="countertop 12"))
 
 
 if __name__ == "__main__":
