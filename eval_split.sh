@@ -75,8 +75,8 @@ cd "$root"
 if [[ -f /opt/embody-runtime/env.sh ]]; then
   source /opt/embody-runtime/env.sh
   unset EMBODY_DOCKER_OWNER
-elif [[ $split != train || ! ${EMBODY_DOCKER_OWNER:-} =~ ^[0-9]+:[0-9]+$ ]]; then
-  die "Missing CCI launcher or Docker training environment"
+elif [[ ( $split != train && $split != valid_unseen ) || ! ${EMBODY_DOCKER_OWNER:-} =~ ^[0-9]+:[0-9]+$ ]]; then
+  die "Missing CCI launcher or Docker evaluation environment"
 fi
 umask 077
 tmp=$(mktemp -d /tmp/embody-eval.XXXXXXXX)

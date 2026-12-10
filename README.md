@@ -118,7 +118,7 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 ./resume.sh <runs下的目录名>
 ```
 
-A6000 在宿主机执行相同的 `./eval_train.sh full`，也可显式使用 `./eval_train_a6000.sh full`。请先手动启动 vLLM，并检查 .env 中两个 Agent 的地址。没有 CCI 启动环境且能使用 Docker 时，训练脚本会用本地 `embodyrsi:oracle` 镜像启动一个临时容器，通过 host 网络访问推理服务。代码、配置和指定的检查点只读挂载，结果保存在宿主机 runs/ 下。容器退出后自动移除。仅训练入口支持这种自动切换，独立评测和恢复脚本仍使用 CCI 环境。
+A6000 在宿主机执行相同的 `./eval_train.sh full`，也可显式使用 `./eval_train_a6000.sh full`。请先手动启动 vLLM，并检查 .env 中两个 Agent 的地址。没有 CCI 启动环境且能使用 Docker 时，训练与独立测试脚本会用本地 `embodyrsi:oracle` 镜像启动一个临时容器，通过 host 网络访问推理服务。代码、配置和指定的检查点只读挂载，结果保存在宿主机 runs/ 下。容器退出后自动移除。独立测试用 `./eval_unseen.sh fixed` 或 `./eval_unseen.sh full 训练实验目录名`，也可显式使用 `./eval_unseen_a6000.sh`。测试覆盖全部 valid_unseen 任务，冻结演进，结果写入独立的 `runs/test_<模式>_<时间戳>/`。valid_seen 和恢复脚本仍使用 CCI 环境。
 
 训练的每类任务数在 .env 中设置为 TRAIN_TASKS_PER_TYPE=20，也可用 ./eval_train.sh full --per-type 10 临时覆盖。参数为正整数，每类取 min(配额, 该类全部 trial 数)，默认 7 类共 140 个。./eval_train.sh --dry-run full 可预览数量。独立评测与训练后的 valid_unseen 均使用完整划分。
 
