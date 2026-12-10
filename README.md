@@ -113,7 +113,7 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 ./resume.sh <runs下的目录名>
 ```
 
-CCI 训练的每类任务数在 .env 中设置为 TRAIN_TASKS_PER_TYPE=30，也可用 ./eval_train.sh full --per-type 10 临时覆盖。参数为正整数，每类取 min(配额, 该类全部 trial 数)，默认 7 类共 210 个。./eval_train.sh --dry-run full 可预览数量。独立评测与训练后的 valid_unseen 均使用完整划分。
+CCI 训练的每类任务数在 .env 中设置为 TRAIN_TASKS_PER_TYPE=20，也可用 ./eval_train.sh full --per-type 10 临时覆盖。参数为正整数，每类取 min(配额, 该类全部 trial 数)，默认 7 类共 140 个。./eval_train.sh --dry-run full 可预览数量。独立评测与训练后的 valid_unseen 均使用完整划分。
 
 抽样固定种子 42，每轮每个尚有配额的类别各取一个，打乱轮内顺序。优先覆盖新场景、该类较少访问的场景和目标物体，再平衡场景与容器。每种任务、物体、容器和场景组合先取一个 trial，组合耗尽后再从剩余 trial 取样。同一数据版本和配额下，各模式共用相同顺序。增加配额时保留原序列前缀。恢复以已保存的 tasks.json 为准。
 

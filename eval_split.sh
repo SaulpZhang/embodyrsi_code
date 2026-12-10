@@ -12,7 +12,7 @@ esac
 usage() {
   cat <<HELP
 Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json] [--per-type N]
-  --per-type N  Train only. Positive integer overriding TRAIN_TASKS_PER_TYPE (default 30).
+  --per-type N  Train only. Positive integer overriding TRAIN_TASKS_PER_TYPE (default 20).
   full      TASK + CTA from runs/EXPERIMENT/full/harness.json
   solo      TASK only from a full checkpoint
   evolving  TASK only from runs/EXPERIMENT/evolving/harness.json
@@ -86,7 +86,7 @@ ln -s "$root/.secrets" "$tmp/.secrets"
 cp .env "$tmp/.env"
 if [[ $split == train ]]; then
   if [[ -z $per_type ]]; then
-    per_type=$(node -e 'const env = require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(env.TRAIN_TASKS_PER_TYPE ?? "30")' "$tmp/.env")
+    per_type=$(node -e 'const env = require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(env.TRAIN_TASKS_PER_TYPE ?? "20")' "$tmp/.env")
   fi
   [[ $per_type =~ ^[1-9][0-9]*$ ]] || die "TRAIN_TASKS_PER_TYPE must be a positive integer"
   printf '\nTRAIN_TASKS_PER_TYPE=%s\n' "$per_type" >> "$tmp/.env"
