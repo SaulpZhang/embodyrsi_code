@@ -121,9 +121,9 @@ CCI 训练的每类任务数在 .env 中设置为 TRAIN_TASKS_PER_TYPE=20，也�
 
 训练进度保存在 state.json，评测清单、进度和日志保存在 valid_unseen/ 下。两个阶段的轨迹按 split 区分。任一阶段中断都使用 ./resume.sh <当前目录名> 恢复，评测中断时直接从未提交的评测任务继续。旧快照按其原始流程恢复。
 
-新实验统一命名为 `runs/<模式>_<UTC时间戳>`，例如 `full_20261210T113342Z`。CCI 数据集划分记录在 `config.json` 的 `settings.SPLIT`。同模式并发启动遇到同秒占用时等待下一秒。
+新实验统一命名为 `runs/<划分>_<模式>_<UTC时间戳>`。train、valid_seen、valid_unseen 分别使用 train、valid、test 前缀，例如 `train_full_20261210T113342Z`、`valid_evolving_20261210T113342Z`、`test_fixed_20261210T113342Z`。训练后自动评测沿用 train 目录。CCI 数据集划分记录在 `config.json` 的 `settings.SPLIT`。同划分同模式并发启动遇到同秒占用时等待下一秒。
 
-新实验通过 `resume.sh` 续跑未完成的任务时，原目录整体改名为 `full_20261210T113342Z_retry_1`，再次恢复为 `full_20261210T113342Z_retry_2`。后续恢复和引用 harness 时使用最新目录名。预览、已完成实验的指标补传和旧版目录沿用原路径。单个任务的重试日志按 `episode-17_retry_1.log` 编号，自动重试只递增任务日志编号。
+新实验通过 `resume.sh` 续跑未完成的任务时，原目录整体改名为 `train_full_20261210T113342Z_retry_1`，再次恢复为 `train_full_20261210T113342Z_retry_2`。后续恢复和引用 harness 时使用最新目录名。预览、已完成实验的指标补传和旧版目录沿用原路径。单个任务的重试日志按 `episode-17_retry_1.log` 编号，自动重试只递增任务日志编号。
 
 新实验的 runner/ 保存源代码、提示词和启动器，config.json 保存非密钥设置、清单校验值和 SwanLab ID。恢复前准备好原来的模型和项目 .env、.secrets/swanlab.key。只恢复自己信任的实验，恢复时会执行其中的代码。请使用启动器输出的目录名。
 

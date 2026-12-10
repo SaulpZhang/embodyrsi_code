@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-name=$(python3 -B code/src/run_name.py full)
+name=$(python3 -B code/src/run_name.py full train)
 base="$PWD/runs/$name"
 echo "output=$base"
 mkdir "$base/runner"

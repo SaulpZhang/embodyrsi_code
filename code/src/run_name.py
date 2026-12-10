@@ -5,12 +5,16 @@ from pathlib import Path
 import time
 
 
-def reserve(root, mode, dry=False):
+PREFIX = {"train": "train", "valid_seen": "valid", "valid_unseen": "test"}
+
+
+def reserve(root, mode, split, dry=False):
+    prefix = PREFIX[split]
     if not dry:
         root.mkdir(parents=True, exist_ok=True)
     while True:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        name = f"{mode}_{stamp}"
+        name = f"{prefix}_{mode}_{stamp}"
         if dry:
             return name
         if any(root.glob(name + "_retry_*")):
@@ -27,6 +31,7 @@ def reserve(root, mode, dry=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["full", "fixed", "evolving", "solo"])
+    parser.add_argument("split", choices=PREFIX)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    print(reserve(Path("runs"), args.mode, args.dry_run))
+    print(reserve(Path("runs"), args.mode, args.split, args.dry_run))

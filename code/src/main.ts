@@ -28,7 +28,7 @@ if (test) {
 if (test || (!process.env.EMBODY_CONFIG && !process.env.EMBODY_ATTEMPT)) {
   const group = cfg.mode === "solo" ? "full" : cfg.mode;
   const source = ["runs", cfg.name, group, "harness.json"].join("/");
-  cfg.name = execFileSync("python", ["src/run_name.py", cfg.mode], {encoding:"utf8"}).trim();
+  cfg.name = execFileSync("python", ["src/run_name.py", cfg.mode, cfg.split], {encoding:"utf8"}).trim();
   console.log("output=runs/" + cfg.name);
   if (!test && cfg.mode !== "fixed" && existsSync(source)) {
     const target = ["runs", cfg.name, group].join("/");

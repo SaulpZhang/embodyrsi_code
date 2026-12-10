@@ -52,9 +52,9 @@ INJECT=1 ./eval_train.sh full > full.log 2>&1 & one=$!
 ./eval_train.sh evolving > evolving.log 2>&1 & two=$!
 wait "$one" && exit 2
 wait "$two"
-cmp runs/full_*/tasks.json runs/evolving_*/tasks.json
-dir=$(echo runs/full_*)
-[[ "$dir" =~ ^runs/full_[0-9]{8}T[0-9]{6}Z$ ]]
+cmp runs/train_full_*/tasks.json runs/train_evolving_*/tasks.json
+dir=$(echo runs/train_full_*)
+[[ "$dir" =~ ^runs/train_full_[0-9]{8}T[0-9]{6}Z$ ]]
 test -f "$dir/full/harness.json"
 test "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["next"])' "$dir/state.json")" = 1
 ! grep -r -q dummy-not-for-snapshot "$dir/runner" "$dir/config.json"

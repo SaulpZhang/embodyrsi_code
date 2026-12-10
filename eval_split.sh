@@ -143,7 +143,7 @@ grep -q EMBODY_EVAL_MANIFEST "$tmp/code/src/world.py" || die "world.py lacks ful
 if grep -Eq '^SWANLAB_MODE=online[[:space:]]*$' "$tmp/.env"; then
   [[ -s .secrets/swanlab.key ]] || die "Missing SwanLab key"
 fi
-name_args=("$mode")
+name_args=("$mode" "$split")
 if (( dry )); then name_args+=(--dry-run); fi
 name=$(python -B "$tmp/code/src/run_name.py" "${name_args[@]}")
 out="$RUNS_PATH/$name"
