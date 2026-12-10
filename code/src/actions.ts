@@ -1,40 +1,29 @@
 import { Type } from "typebox";
 import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
-import type { View } from "./harness.ts";
 
 export const actionNames=new Set(["alfworld_action"]);
 export type Proposal={command:string; reason:string; callId:string};
 type SubmitTool=(proposal:Proposal)=>Promise<Array<{type:"text";text:string}|{type:"image";mimeType:string;data:string}>>;
-export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] {
+export function actionTools(submit:SubmitTool):ToolDefinition[] {
   return [{name:"alfworld_action",label:"ALFWorld action",
-    description:"Execute one current command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
+    description:"Submit one ALFWorld command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
     parameters:Type.Object({
-      command:Type.String({description:"Copy one exact entry from the latest observation's commands, including numbers."}),
+      command:Type.String({description:"One ALFWorld command, passed verbatim to the native controller after review."}),
       reason:Type.String({minLength:1,description:"Brief evidence linking the action to the observation and global plan."})
     },{additionalProperties:false}),
     async execute(callId:string,args:any) {
       const {command}=args;
-      const options=history.at(-1)?.commands ?? [];
-      if (!options.includes(command)) {
-        // Pi forwards the exception message to the model as an error tool result.
-        throw Error(JSON.stringify({
-          executed:false,success:false,command,
-          errorMessage:"Unavailable action. Copy one exact entry from commands.",
-          commands:options
-        }));
-      }
       if(typeof args.reason!=="string" || !args.reason.trim()) throw Error("Provide a nonblank reason for this action.");
-      const content=await submit({command,reason:args.reason.trim(),callId});
+      const content=await submit({command,reason:args.reason,callId});
       return {content,
         details:{command,callId},terminate:true};
     }}];
 }
 
-export function actionPayload(body:Record<string,any>,commands:string[],actionOnly:boolean) {
+export function actionPayload(body:Record<string,any>,actionOnly:boolean) {
   // Changing the schema invalidates the cached prefix before the conversation.
-  // execute() validates the command against the latest observation.
   const tools=(body.tools ?? []).filter((t:any)=>!actionOnly || actionNames.has(t.function.name));
-  if (!commands.length || !tools.some((t:any)=>actionNames.has(t.function.name))) throw Error("No legal environment action");
+  if (!tools.some((t:any)=>actionNames.has(t.function.name))) throw Error("Missing alfworld_action tool");
   body.tools=tools;
   body.tool_choice="required";
   body.parallel_tool_calls=false;

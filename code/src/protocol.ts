@@ -36,11 +36,10 @@ export async function plan({ask,critic,log}:Flow,view:View) {
 }
 
 export async function choose({ask,critic,log,execute}:Flow,view:View,plan:string) {
-  let proposal="",first="",action="",advice="PASS";
+  let proposal="",first="",action:string|undefined,advice="PASS";
   const dialogue:{proposal:string;advice:string}[]=[];
   const submit=(phase:"propose"|"decide"):Submit=>{
     const handle:Submit=async p=>{
-      if(!view.commands.includes(p.command)) throw Error("Invalid Task command: "+p.command);
       if(phase==="propose"){
         first=p.command;
         proposal=[p.reason,first].filter(Boolean).join("\n");
@@ -51,7 +50,7 @@ export async function choose({ask,critic,log,execute}:Flow,view:View,plan:string
           if(advice!=="PASS") return {data:{phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
         }
       }
-      if(action) throw Error("Already executed this step");
+      if(action!==undefined) throw Error("Already executed this step");
       action=p.command;
       const next=await execute(action);
       return {data:{...next,executed:true,phase:next.done?"done":"propose",plan},frame:next.frame};
@@ -65,7 +64,7 @@ export async function choose({ask,critic,log,execute}:Flow,view:View,plan:string
   };
   await ask("TASK","propose",{...view,plan},view.frame,critic?2:0,submit("propose"));
   if(advice!=="PASS") await ask("TASK","decide",{...view,plan,proposal,advice},view.frame,0,submit("decide"));
-  if(!action) throw Error("Missing execution");
+  if(action===undefined) throw Error("Missing execution");
   return {proposal,dialogue,action,plan,correctionCandidate:action!==first};
 }
 

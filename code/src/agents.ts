@@ -118,7 +118,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     }
   }
   const goal=()=>history[0].instruction;
-  if(role==="TASK") customTools.push(...actionTools(history,submit),planTool(submit,goal),
+  if(role==="TASK") customTools.push(...actionTools(submit),planTool(submit,goal),
     updatePlanTool(goal,(plan,reason)=>{
       if(!handler?.updatePlan || pending || failure) throw Error("Cannot update the plan in this phase.");
       try { handler.updatePlan(plan,reason); latestPlan=plan; }
@@ -223,7 +223,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       // A CTA suggestion may make a different skill relevant before the final action.
       if (phase==="decide" && Array.isArray(body.tools))
         body.tools=body.tools.filter(t=>(hasSkills && t.function.name==="read") || t.function.name==="update_plan" || actionNames.has(t.function.name));
-      actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining);
+      actionPayload(body,answerOnly || !remaining);
     }
     return body;
   };
@@ -273,7 +273,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
         answerOnly=true;
         if(!selecting && !handler) session.setActiveToolsByName([]);
         const retry=handler && !selecting ? "Call set_plan with your plan." : selecting
-          ? "Your previous generation was truncated. No robot action was executed. Use the current observation to submit one legal action now. Keep it brief."
+          ? "Your previous generation was truncated. No robot action was executed. Use the current observation to submit one action now. Keep it brief."
           : "Your previous answer was empty or truncated. Return a concise, complete plain-text answer directly. Do not call tools or save it to a file.";
         truncated=false;
         if(handler && session.messages.at(-1)?.role==="assistant" &&

@@ -11,7 +11,7 @@
 
 ## 角色和交互
 
-每回合各自调用 Pi Coding Agent SDK 0.73.1 的 createAgentSession。会话、提示、记忆、辅助代码和技能互相独立。两个实例串行访问同一个三维机器人。只有调度器能把 Task 最终确定的合法动作交给 Python 环境。
+每回合各自调用 Pi Coding Agent SDK 0.73.1 的 createAgentSession。会话、提示、记忆、辅助代码和技能互相独立。两个实例串行访问同一个三维机器人。只有调度器能把 Task 最终确定的动作交给 Python 环境。
 
 1. Task 查看首帧和任务，提出全局计划。CTA 审查，Task 可以根据建议修改。最终计划进入后续动作提示。
 2. full 模式下，初始计划和每步动作各交给 CTA 审查一次。独立 PASS 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。执行前按最新列表精确匹配，列表外的命令返回 JSON，包含 executed=false、success=false、原始 command、errorMessage 和完整的当前 commands，不消耗环境步数。已执行但失败的动作返回 executed=true、success=false 和执行后的 commands。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
 
 set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会传给 CTA，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
 
@@ -40,9 +40,9 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 - 正式运行、smoke 和 offline 强制读取根目录 .env。TASK 和 CTA 的 MODEL、BASE_URL、API_KEY、THINKING 分别设置。默认均为 Qwen/Qwen3.5-9B 和 http://localhost:8000/v1，密钥为空。Pi 以 EMPTY 作 SDK 占位值。THINKING 对应 vLLM 的 enable_thinking，其他服务可删掉这行。需要支持流式 Chat Completions、图片和工具调用。
 - MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。Docker 单独运行时，EXPERIMENT 可指定已有源实验以读取 harness，输出自动写入新目录。
 - 官方任务路径排序后用种子 42 打乱，排除切片和移动容器。START 从 0 开始，连续跑 EPISODES 个任务，重新运行需自行调整 START。使用官方目标判定。可交互动作借助可见物体类别、编号和属性，属于带交互提示的视觉实验。
-- Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供当前合法动作。空白的规划或审查也会仅用文本重试一次。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
+- Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供 alfworld_action 工具。空白的规划或审查也会仅用文本重试一次。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
 - MAX_STEPS 控制环境步数，MAX_CALLS 控制两者合计模型轮数，包含工具续答和反思。MAX_CALLS=unlimited 同时取消回合和单次提示的模型调用次数限制。配置正整数时单次提示最多 4 次调用，最后一次要求直接回答。当前默认每任务最多 50 步，模型调用不限次。两个 Pi 会话各自开启原生自动压缩。32,768 token 窗口下，超过 24,576 tokens 时触发，目标保留最近约 8,192 tokens 的原文，更早的历史生成摘要。原始消息和图片保存在各自的 sessions/，可用工具回查。events.jsonl 分角色保存 compaction_start、compaction_end，成功时 result.summary 是摘要。Pi 内部摘要请求独立于常规 Agent 调用，未计入 MAX_CALLS 和汇总 tokens。各组实际 token 数可能不同。
-- runs/实验名/组名/ 中每次运行独立保存 PNG、events.jsonl 和训练更新。correctionCandidate 仅标识干预后原本合法的动作发生变化，不代表纠错有效。won 是目标是否达成。smoke 使用 full、train、2 步和 32 次调用上限，不覆盖正式策略。
+- runs/实验名/组名/ 中每次运行独立保存 PNG、events.jsonl 和训练更新。correctionCandidate 仅标识干预后动作发生变化，不代表纠错有效。won 是目标是否达成。smoke 使用 full、train、2 步和 32 次调用上限，不覆盖正式策略。
 
 ## 环境和迁移
 
@@ -92,15 +92,13 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 旧实验可以在项目根目录执行 python3 code/src/export_chat.py runs/实验名/fixed 。脚本将已可读的 Pi 会话转换为每角色 chat-*.json，包含 messages 及压缩记录。它是历史对话视图，无法还原每次调用的最终请求和工具参数表。运行中的容器可能暂时独占会话目录，可在任务结束后再次执行。
 
-### ALFWorld 0.4.2 交互适配
+### ALFWorld 原生命令与失败反馈
 
-模型看到和选择的仍是 OracleAgent 的原生候选命令。执行前，oracle_adapter.py 将 move <物体> to <容器> 转成解析器支持的 put <物体> in/on <容器>，保留两个实例编号。原生控制器有时会列出距离过远的灯具。use 只对已观察到且被选中的灯具尝试靠近，最多探查 12 个场景网格位置。放置仅在 THOR 返回 No valid positions 时尝试同一容器附近的合法站位（两个俯视角、四个朝向，每组至多三个位置），不替换物品或容器。失败时尝试恢复原站位并返回错误。自动站位属于高层控制器的一部分，一个高层动作仍计一步。所有成功判定均取自 THOR。对照实验应使用相同的适配版本。
+程序不校验候选列表、不改写命令、不自动靠近或恢复站位、不补做动作或重试。原生控制器自行解析命令，一个高层命令可能包含多个 THOR 操作。原生候选列表和解析器可能不一致，例如该版本可能无法识别列表中的 move … to …。程序不会将它替换成 put … in/on …。
 
-候选命令保留 OracleAgent 返回的顺序、名称和重复项，不按 THOR 状态增删。列表中的动作可能执行失败。放置命令仅在执行时由 move … to … 转换为 Oracle 解析器使用的 put … in/on …。导航失败保留原位置及物品列表。look 和对当前位置的 examine 刷新当前视角的物体描述，关闭的容器不展示内部内容。heat、cool、clean 还需核对 THOR 记录的物品状态和持有物。合法候选仍可能因碰撞或放置空间不足失败。
+当原始反馈为 Nothing happens.，工具保留 feedback、最新 commands 和图像，返回 executed=true、success=false，在 errorMessage 中保留本次 THOR 错误（如有）并提示从最新列表选择一个正确动作重新提交。后续选择由 Agent 决定。success 仅表示控制器反馈未报告上述失败或空反馈，任务是否完成看 won。旧实验默认沿用已有 runner 快照。
 
-在项目目录运行适配测试
-
-    docker run --rm --network none --entrypoint python -v "$PWD/code/src:/app/src:ro" embodyrsi:oracle src/oracle_adapter_test.py
+    python code/src/oracle_adapter_test.py
 
 ## CCI 任务级恢复与实验并行
 

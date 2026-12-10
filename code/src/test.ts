@@ -32,7 +32,16 @@ const b=await choose(script(["go to desk 1","right","go to desk 1"]),view,"find"
 assert.equal(b.action,"go to desk 1");
 assert(!b.correctionCandidate);
 assert.deepEqual(calls,["TASK.propose","CTA.review","TASK.decide"]);
-await assert.rejects(choose(script(["jump","PASS","jump"]),view,"find"),/Invalid Task command/);
+for(const critic of [true,false]) {
+  for(const command of ["  move mug 2 to box 1  ","unlisted",""]) {
+    const submitted:string[]=[];
+    const flow={...script(critic?["proposal","reconsider",command || "reason\n"]:[command || "reason\n"]),
+      critic,execute:async(raw:string)=>{submitted.push(raw);return view;}};
+    const result=await choose(flow,{...view,commands:[]},"find");
+    assert.deepEqual(submitted,[command]);
+    assert.equal(result.action,command);
+  }
+}
 const c=await choose({...script(["go to desk 1"]),critic:false},view,"find");
 assert.equal(c.dialogue.length,0);
 assert.deepEqual(calls,["TASK.propose"]);

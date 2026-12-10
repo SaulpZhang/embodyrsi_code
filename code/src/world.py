@@ -14,7 +14,7 @@ import cv2
 import alfworld
 from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
-from oracle_adapter import admissible, execute
+from oracle_adapter import result_error
 
 FRAME_SIZE = 512
 
@@ -66,7 +66,7 @@ def run(split, index, out):
         step = 0
         while True:
             meta = env.last_event.metadata
-            options = admissible(controller)
+            options = controller.get_admissible_commands()
             frame = env.last_event.frame
             name = f"{step:04d}.png"
             if frame is None or frame.std() < 1 or not cv2.imwrite(str(out / name), frame[:, :, ::-1]):
@@ -83,9 +83,11 @@ def run(split, index, out):
             if not line:
                 break
             action = json.loads(line)
-            if action not in options:
-                raise ValueError(f"Invalid ALFWorld command: {action}")
-            feedback, error = execute(controller, action)
+            before = env.last_event
+            feedback = controller.step(action)
+            # Report the native result only. A text-only command has no new THOR event.
+            detail = env.last_event.metadata.get("errorMessage", "") if env.last_event is not before else ""
+            error = result_error(feedback, detail)
             success = not error
             step += 1
     finally:
