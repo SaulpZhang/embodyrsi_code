@@ -15,6 +15,7 @@ import alfworld
 from alfworld.agents.controller import OracleAgent
 from alfworld.env.thor_env import ThorEnv
 from oracle_adapter import result_error
+from alfworld_parser import install_parser_fix
 
 FRAME_SIZE = 512
 
@@ -25,6 +26,7 @@ def thread_failure(args):
 
 
 def run(split, index, out):
+    install_parser_fix()
     root = Path(os.environ["ALFWORLD_DATA"]) / "json_2.1.1" / split
     manifest = os.environ.get("EMBODY_EVAL_MANIFEST")
     if not manifest and split == "valid_unseen":

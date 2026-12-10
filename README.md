@@ -94,10 +94,13 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 ### ALFWorld 原生命令与失败反馈
 
+新任务启动时，alfworld_parser.py 检查 ALFWorld 是否会把 sofa 1 解析为 sof1。仅在检测到该问题时，在本次 Python 进程中替换物体列表解析函数，只移除名称前的冠词。房间介绍和当前视野共用此修复，候选动作仍由 OracleAgent 生成。已启动的实验快照和已安装的 ALFWorld 文件不变。
+
 程序不校验候选列表、不改写命令、不自动靠近或恢复站位、不补做动作或重试。原生控制器自行解析命令，一个高层命令可能包含多个 THOR 操作。原生候选列表和解析器可能不一致，例如该版本可能无法识别列表中的 move … to …。程序不会将它替换成 put … in/on …。
 
 当原始反馈为 Nothing happens.，工具保留 feedback、最新 commands 和图像，返回 executed=true、success=false，在 errorMessage 中保留本次 THOR 错误（如有）并提示从最新列表选择一个正确动作重新提交。后续选择由 Agent 决定。success 仅表示控制器反馈未报告上述失败或空反馈，任务是否完成看 won。旧实验默认沿用已有 runner 快照。
 
+    python code/src/alfworld_parser_test.py
     python code/src/oracle_adapter_test.py
 
 ## CCI 任务级恢复与实验并行
