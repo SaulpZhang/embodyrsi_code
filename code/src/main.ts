@@ -1,7 +1,7 @@
 import {normalizeSkillNames} from "./skill-names.ts";
 import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
-import { restore, materialize, type View } from "./harness.ts";
+import { restore, materialize, goalProgress, type GoalProgress, type View } from "./harness.ts";
 import { episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { config, mind, type Role } from "./agents.ts";
 import assert from "node:assert/strict";
 
-type State = { game:string; frame:string; instruction:string; commands:string[];
+type State = GoalProgress & { game:string; frame:string; instruction:string; commands:string[];
   feedback:string; held:string[]; success:boolean; errorMessage:string; won:boolean };
 
 const cfg = config();
@@ -89,7 +89,7 @@ async function episode(index:number) {
     let state = await observe();
     console.log("Goal",state.instruction);
     let previous="";
-    const view=():View=>({frame:state.frame,instruction:state.instruction,commands:state.commands,
+    const view=():View=>({...goalProgress(state),frame:state.frame,instruction:state.instruction,commands:state.commands,
       won:state.won,done:state.won || steps>=cfg.steps,feedback:state.feedback,held:state.held,success:state.success,errorMessage:state.errorMessage,previous});
     history.push(view());
     const execute=async(action:string)=>{
@@ -110,7 +110,7 @@ async function episode(index:number) {
       const decision=offline?{action:state.commands.find(c=>c.startsWith("go to "))!,plan:globalPlan}:await choose(flow,view(),globalPlan);
       globalPlan=decision.plan;
       if(offline) await execute(decision.action);
-      record({before,...decision,after:state.frame,success:state.success,errorMessage:state.errorMessage,won:state.won});
+      record({before,...decision,...goalProgress(state),after:state.frame,success:state.success,errorMessage:state.errorMessage,won:state.won});
       if(offline) {
         assert(state.success);
         assert(!readFileSync(dir+"/"+before).equals(readFileSync(dir+"/"+state.frame)));
@@ -122,7 +122,7 @@ async function episode(index:number) {
       for(const role of ["TASK","CTA"] as const) {
         if(!agents[role]) continue;
         reserve--;
-        await ask(role,"reflect",{previous,plan:globalPlan,won:state.won,
+        await ask(role,"reflect",{...goalProgress(state),previous,plan:globalPlan,won:state.won,
           success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
         updated[role]=snapshot(role);
         for(const change of normalizeSkillNames(updated[role])) {

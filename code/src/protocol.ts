@@ -1,6 +1,6 @@
 import {appendFileSync,renameSync,writeFileSync} from "node:fs";
 import type { Role } from "./agents.ts";
-import type { View } from "./harness.ts";
+import { goalProgress, type View } from "./harness.ts";
 import type { Proposal } from "./actions.ts";
 
 export type Submit={
@@ -26,9 +26,9 @@ export async function plan({ask,critic,log}:Flow,view:View) {
     if(review && critic){
       advice=verdict(await ask("CTA","plan",{...view,plan},view.frame,hold+1));
       log({planningRound:1,plan,advice});
-      if(advice!=="PASS") return {data:{phase:"revise",plan,advice}};
+      if(advice!=="PASS") return {data:{...goalProgress(view),phase:"revise",plan,advice}};
     }
-    return {data:{phase:"propose",plan,commands:view.commands}};
+    return {data:{...goalProgress(view),phase:"propose",plan,commands:view.commands}};
   };
   await ask("TASK","plan",view,view.frame,hold+(critic?2:0),submit(true));
   if(advice!=="PASS") await ask("TASK","revise",{...view,plan,advice},view.frame,hold,submit(false));
@@ -47,7 +47,7 @@ export async function choose({ask,critic,log,execute}:Flow,view:View,plan:string
           advice=verdict(await ask("CTA","review",{...view,plan,proposal},view.frame,1));
           dialogue.push({proposal,advice});
           log({frame:view.frame,round:1,plan,proposal,advice});
-          if(advice!=="PASS") return {data:{phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
+          if(advice!=="PASS") return {data:{...goalProgress(view),phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
         }
       }
       if(action!==undefined) throw Error("Already executed this step");

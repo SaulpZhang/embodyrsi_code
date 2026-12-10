@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。Task 和 CTA 在初始观察、决策、审核和复盘时可见 get_goal_conditions_met() 返回的当前满足数 goal_conditions_met 与总数 goal_conditions_total。计数可回退，不提供具体未满足条件或原因。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
 
 set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会传给 CTA，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
 

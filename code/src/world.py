@@ -72,10 +72,11 @@ def run(split, index, out):
             if frame is None or frame.std() < 1 or not cv2.imwrite(str(out / name), frame[:, :, ::-1]):
                 raise RuntimeError("Unity did not produce a valid RGB frame")
             won = bool(env.get_goal_satisfied())
+            met, total = env.get_goal_conditions_met()
             print(json.dumps(dict(game=data["task_id"], frame=name,
                 instruction=data["turk_annotations"]["anns"][0]["task_desc"],
                 controller="OracleAgent", feedback=feedback, commands=options, held=[o["objectType"] for o in meta["inventoryObjects"]],
-                success=success,
+                success=success, goal_conditions_met=int(met), goal_conditions_total=int(total),
                 errorMessage=error, won=won)), file=pipe, flush=True)
             if won:
                 break

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {actionNames, actionPayload, actionTools, type Proposal} from "./actions.ts";
 const commands=["go to fridge 1","take mug 2 from desk 1"];
-const history=[{frame:"0.png",instruction:"find mug",commands,held:[],previous:"",success:true}];
+const history=[{frame:"0.png",goal_conditions_met:0,goal_conditions_total:1,instruction:"find mug",commands,held:[],previous:"",success:true}];
 const proposals:Proposal[]=[];
 const tools=actionTools(async p=>{proposals.push(p);return [{type:"text",text:"ok"}];});
 assert.deepEqual([...actionNames],["alfworld_action"]);

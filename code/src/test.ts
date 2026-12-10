@@ -7,7 +7,7 @@ import { toolsFor, restore, materialize } from "./harness.ts";
 import { config, mind } from "./agents.ts";
 
 const root=mkdtempSync((process.env.TMPDIR||"/tmp")+"/embody-");
-const view={frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
+const view={goal_conditions_met:0,goal_conditions_total:3,frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
   commands:["go to desk 1","go to shelf 1"]};
 const calls:string[]=[];
 function script(replies:string[]) {
@@ -84,7 +84,10 @@ assert(!("badlink" in next.files));
 assert(!("note.md" in snapshot("CTA").files));
 materialize(box("TASK"),next,"TASK");
 assert.match(await txt("read",{path:"note.md"}),/updated-marker/);
-assert.equal(JSON.parse(await txt("history",{})).observations.length,1);
+const observations=JSON.parse(await txt("history",{})).observations;
+assert.equal(observations.length,1);
+assert.equal(observations[0].goal_conditions_met,0);
+assert.equal(observations[0].goal_conditions_total,3);
 writeFileSync(root+"/0000.png",Buffer.from("image fixture"));
 assert.equal((await invoke("inspect_scene",{index:0})).content[1].type,"image");
 await assert.rejects(invoke("inspect_scene",{index:1}),/Unknown observation/);
@@ -242,9 +245,10 @@ try {
   const ask:Ask=(role,phase,input,frame,hold,update)=>bots[role].ask(phase,input,undefined,Infinity,update);
   try {
     const executed:string[]=[];
+    let current=view;
     const flow={ask,critic:true,log:episodeRecorder(root+"/single"),execute:async(action:string)=>{
       executed.push(action);
-      return {...view,previous:action,feedback:"ARRIVED"};
+      return current={...view,previous:action,feedback:"ARRIVED",goal_conditions_met:executed.length===1?1:0};
     }};
     writeFileSync(root+"/single/0000.png","frame");
     const one=await choose(flow,view,"initial");
@@ -255,7 +259,7 @@ try {
     assert(payloads[2].includes("PLAN_ONE"));
     assert(payloads[3].includes("CHECK_RIGHT_MARKER") && payloads[3].includes("go to desk 1"));
     assert(JSON.parse(payloads[3]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
-    const two=await choose(flow,view,one.plan);
+    const two=await choose(flow,current,one.plan);
     assert.equal(turns,8);
     assert.deepEqual(executed,["go to shelf 1","go to shelf 1"]);
     const next=JSON.parse(payloads[5]);
@@ -263,6 +267,14 @@ try {
     assert.equal(next.at(-1).content[1].type,"image_url");
     assert(next.at(-1).content[0].text.includes("ARRIVED"));
     assert.equal(JSON.parse(next[5].content).executed,false);
+    // Actual Pi request bodies: initial Task, CTA review, held proposal, new observation, next CTA.
+    for(const [msg,met] of [[next[1],0],[JSON.parse(payloads[2]).at(-1),0],[next[5],0],
+                           [next.at(-1),1],[JSON.parse(payloads[6]).at(-1),1]] as const) {
+      const data=JSON.parse(typeof msg.content==="string"?msg.content:msg.content[0].text);
+      assert.equal(data.goal_conditions_met,met);
+      assert.equal(data.goal_conditions_total,3);
+    }
+    console.log("PASS Task and CTA receive current native goal counts, including held proposals");
     assert.equal(two.plan,one.plan);
     assert.equal(readFileSync(root+"/single/TASK/PLAN.md","utf8"),two.plan);
     const changes=readFileSync(root+"/single/events.jsonl","utf8").trim().split("\n").map(x=>JSON.parse(x)).filter(e=>e.globalPlan);
