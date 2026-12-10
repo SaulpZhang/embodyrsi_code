@@ -176,10 +176,11 @@ def run(out, dry, guard, thor_fix=False, context_fix=False):
         }
         src = out/'runner/code/src'
         check(versions.get(digest(out/'runner/run_cci.py')) == digest(src/'oracle_adapter.py')
+              and digest(src/'actions.ts') == '4ce35ec4f3709aca5e9cf0a82770d5261adb3198417ab70208acd89366642ee1'
               and digest(src/'completions.ts') == 'ff53d043ec134d0723dc2bf509fc30ea8412e1952e622dd820bc2eec91ad5ff7'
               and not (src/'context.ts').exists(), 'Incompatible context recovery snapshot')
         files = {name:digest(ROOT/'code/src'/name)
-                 for name in ('oracle_adapter.py','completions.ts','context.ts')}
+                 for name in ('oracle_adapter.py','completions.ts','context.ts','actions.ts')}
         patch = dict(runner=digest(Path(__file__)), files=files)
         print('Context and THOR recovery override', patch, flush=True)
     if thor_fix:

@@ -16,7 +16,14 @@ export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] 
     async execute(callId:string,args:any) {
       const {command}=args;
       const options=history.at(-1)?.commands ?? [];
-      if (!options.includes(command)) throw Error("Unavailable action "+command+". Choose from: "+options.join(", "));
+      if (!options.includes(command)) {
+        // Pi forwards the exception message to the model as an error tool result.
+        throw Error(JSON.stringify({
+          executed:false,success:false,command,
+          errorMessage:"Unavailable action. Copy one exact entry from commands.",
+          commands:options
+        }));
+      }
       const content=await submit({command,reason:args.reason??"",callId,updatedPlan:args.updatedPlan?.trim()});
       return {content,
         details:{command,callId},terminate:true};

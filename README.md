@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。执行前按最新列表精确匹配，非法命令返回错误和当前选项，供模型重试，不消耗环境步数。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。执行前按最新列表精确匹配，列表外的命令返回 JSON，包含 executed=false、success=false、原始 command、errorMessage 和完整的当前 commands，不消耗环境步数。已执行但失败的动作返回 executed=true、success=false 和执行后的 commands。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
 
 Task 初始 user 消息包含任务、首帧与规划指令。set_plan 保存计划，不计环境步数。之后由 Pi 从 tool 结果继续推理。alfworld_action 执行一次动作后返回 executed=true、success、feedback、errorMessage、held、commands、plan、won、done 和对应 RGB。执行失败也计一步。Full 模式下 CTA 提出建议时先返回 executed=false 和 advice，不消耗环境步数。Task 再次调用后直接执行。新观测和图片放在同一条 tool 消息中，目标服务须支持多模态工具结果。训练反思与独立 CTA 审查仍有自己的提示。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
 
