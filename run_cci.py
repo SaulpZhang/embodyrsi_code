@@ -159,13 +159,29 @@ def commit_thor_failure(out, attempt, i, game, logs):
                                 checkpointHash=None, failure=failure))
 
 
-def run(out, dry, guard, thor_fix=False):
+def run(out, dry, guard, thor_fix=False, context_fix=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
     for rel,sha in meta['hashes'].items():
         check(digest(out/rel)==sha,'Snapshot changed: '+rel)
     tasks=read(out/'tasks.json')
     i,group,seed=cursor(out,cfg,tasks)
+    if context_fix:
+        # Permit only known snapshots. Never modify the archived runner or harness.
+        versions = {
+            'e37cac80320aa7a7d958f4634c30713c685eb2bfc84ea2bc06710c252e406f6f':
+                '2de6ce29f50d37e4919e3be6606dcd07899ac0112c17794c02ba8484167796ee',
+            'e228615db1aebc9255d4db210faaabe15b6882032bd49dcb0c822c844023fe40':
+                '1638602f32167ae89859e13e34a280fda04daac6810ad70be890bad396cb24a4',
+        }
+        src = out/'runner/code/src'
+        check(versions.get(digest(out/'runner/run_cci.py')) == digest(src/'oracle_adapter.py')
+              and digest(src/'completions.ts') == 'ff53d043ec134d0723dc2bf509fc30ea8412e1952e622dd820bc2eec91ad5ff7'
+              and not (src/'context.ts').exists(), 'Incompatible context recovery snapshot')
+        files = {name:digest(ROOT/'code/src'/name)
+                 for name in ('oracle_adapter.py','completions.ts','context.ts')}
+        patch = dict(runner=digest(Path(__file__)), files=files)
+        print('Context and THOR recovery override', patch, flush=True)
     if thor_fix:
         # Opt in only for the pre-fix snapshot. Keep config and runner immutable.
         adapter = Path('code/src/oracle_adapter.py')
@@ -194,6 +210,12 @@ def run(out, dry, guard, thor_fix=False):
     with tempfile.TemporaryDirectory(prefix='embody-job-') as temp:
         tmp=Path(temp)
         shutil.copytree(out/'runner/code/src',tmp/'src')
+        if context_fix:
+            for name, sha in files.items():
+                target = tmp/'src'/name
+                shutil.copyfile(ROOT/'code/src'/name, target)
+                check(digest(target)==sha, 'Recovery patch changed during copy')
+            save(out/f'context-fix-{i}-{uuid.uuid4().hex[:8]}.json', dict(start=i, **patch))
         if thor_fix:
             target = tmp/'src/oracle_adapter.py'
             shutil.copyfile(ROOT/adapter, target)
@@ -256,24 +278,27 @@ def main():
     parser.add_argument('args',nargs='*')
     parser.add_argument('--dry-run',action='store_true')
     parser.add_argument('--adopt-current',action='store_true',help='Use current code/config for a stopped legacy run')
-    parser.add_argument('--thor-fix', action='store_true',
+    fixes=parser.add_mutually_exclusive_group()
+    fixes.add_argument('--context-fix', action='store_true',
+                       help='Resume compatible snapshots with context and THOR fixes')
+    fixes.add_argument('--thor-fix', action='store_true',
                         help='Resume a compatible frozen snapshot with the THOR recovery patch')
     a=parser.parse_args()
     check(re.fullmatch('[a-zA-Z0-9_-]+',a.name),'Use the run directory name only')
     out=ROOT/'runs'/a.name
     check(out.is_dir() and not out.is_symlink(),'Unknown run')
     check((ROOT/'.env').is_file(),'Missing project .env')
-    if a.thor_fix:
+    if a.thor_fix or a.context_fix:
         check(a.action=='resume' and (out/'config.json').is_file() and not a.adopt_current,
-              '--thor-fix requires a saved run')
+              'Recovery override requires a saved run')
     guard=lock(out/'.run.lock')
     check(guard,'This experiment already has a runner')
     if a.action=='resume' and (out/'config.json').exists():
         # Use the original coordinator even if the checkout was updated.
         saved=out/'runner/run_cci.py'
         check(digest(saved)==read(out/'config.json')['hashes']['runner/run_cci.py'],'Saved runner changed')
-        if a.thor_fix:
-            return run(out, a.dry_run, guard, thor_fix=True)
+        if a.thor_fix or a.context_fix:
+            return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix)
         if Path(__file__).resolve()!=saved.resolve():
             import runpy
             runpy.run_path(str(saved))['run'](out,a.dry_run,guard)

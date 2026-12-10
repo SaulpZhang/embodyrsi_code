@@ -1,3 +1,4 @@
+import {guardedRequest} from "./context.ts";
 import {mkdirSync,writeFileSync,renameSync,existsSync} from "node:fs";
 import {createHash,randomUUID} from "node:crypto";
 
@@ -16,7 +17,9 @@ const traced:typeof fetch=async(input,init)=>{
   const url=input instanceof Request?input.url:String(input);
   if(!/\/chat\/completions\/?(?:\?|$)/.test(url)) return send();
   const body=typeof init?.body==="string"?init.body:input instanceof Request?await input.clone().text():"";
-  return record(body,send);
+  if(!body) return record(body,send);
+  headers.delete("content-length");
+  return guardedRequest(body, wire=>record(wire,()=>forward(input,{...init,headers,body:wire})));
 };
 
 export function mergeChunks(raw:string) {
