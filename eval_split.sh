@@ -157,7 +157,15 @@ echo "output=$out"
 if (( dry )); then exit 0; fi
 if [[ -n ${EMBODY_DOCKER_OWNER:-} ]]; then
   # Only hand back the directory atomically reserved for this invocation.
-  trap 'chown -hR -- "$EMBODY_DOCKER_OWNER" "$out"; rm -rf -- "$tmp"' EXIT
+  python -B docker/run_access.py "$out" "${EMBODY_DOCKER_OWNER%:*}" &
+  access_pid=$!
+  finish_docker() {
+    kill "$access_pid" 2>/dev/null || true
+    wait "$access_pid" 2>/dev/null || true
+    chown -hR -- "$EMBODY_DOCKER_OWNER" "$out"
+    rm -rf -- "$tmp"
+  }
+  trap finish_docker EXIT
 fi
 mkdir "$out/$group"
 cp "$tmp/tasks.json" "$out/"

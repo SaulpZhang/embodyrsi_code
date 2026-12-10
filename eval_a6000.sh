@@ -10,7 +10,7 @@ case "$split" in
 esac
 mkdir -p "$root/runs"
 mounts=()
-for item in code prompts run_cci.py eval_split.sh .env .secrets/swanlab.key; do
+for item in docker/run_access.py code prompts run_cci.py eval_split.sh .env .secrets/swanlab.key; do
   [[ -e $root/$item ]] || continue
   mounts+=(-v "$root/$item:$root/$item:ro")
 done
