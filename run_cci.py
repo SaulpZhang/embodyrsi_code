@@ -329,10 +329,20 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             EMBODY_CONFIG=str(tmp/'settings.json'),EMBODY_SWAN_KEY=str(key),EMBODY_SWAN_ID=meta['swan_id'])
         if pending:
             slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE']=='full' else ['TASK'])
+        # The Docker coordinator needs root for the private agent boxes.
+        # Give the host user live access to logs without walking old trajectories.
+        owner = os.environ.get('EMBODY_DOCKER_OWNER')
+        if owner:
+            uid, gid = map(int, owner.split(':'))
+            for folder in [out] + ([out/'valid_unseen'] if unseen else []):
+                os.chown(folder, uid, gid, follow_symlinks=False)
+
         def note(text):
             send('note',text)
             print(text,flush=True)
-            with (out/'status.log').open('a') as log: print(text,file=log)
+            with (out/'status.log').open('a') as log:
+                if owner: os.fchown(log.fileno(), uid, gid)
+                print(text,file=log)
         started=False
         def run_split(settings, tasks, i, progress):
             nonlocal started
@@ -352,6 +362,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
                 log = episode_log(progress, i)
                 note(f'[{phase}] [{i+1}/{len(tasks)}] START {i} {log.name}')
                 with log.open('xb') as stream:
+                    if owner: os.fchown(stream.fileno(), uid, gid)
                     live=send('file',str(log.relative_to(out)))
                     # The relay owns the online SDK. Node still publishes the
                     # original local dashboard and attempt counters per task.

@@ -71,8 +71,13 @@ if [[ $mode != fixed && $# == 2 ]]; then
   [[ -s $src && -f $src ]] || die "Missing checkpoint: $src"
 fi
 cd "$root"
-[[ -s .env && -f /opt/embody-runtime/env.sh ]] || die "Missing .env or CCI launcher"
-source /opt/embody-runtime/env.sh
+[[ -s .env ]] || die "Missing .env"
+if [[ -f /opt/embody-runtime/env.sh ]]; then
+  source /opt/embody-runtime/env.sh
+  unset EMBODY_DOCKER_OWNER
+elif [[ $split != train || ! ${EMBODY_DOCKER_OWNER:-} =~ ^[0-9]+:[0-9]+$ ]]; then
+  die "Missing CCI launcher or Docker training environment"
+fi
 umask 077
 tmp=$(mktemp -d /tmp/embody-eval.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -150,6 +155,10 @@ out="$RUNS_PATH/$name"
 echo "mode=$mode split=$split tasks=$count frozen=$frozen checkpoint=${src:-none}"
 echo "output=$out"
 if (( dry )); then exit 0; fi
+if [[ -n ${EMBODY_DOCKER_OWNER:-} ]]; then
+  # Only hand back the directory atomically reserved for this invocation.
+  trap 'chown -hR -- "$EMBODY_DOCKER_OWNER" "$out"; rm -rf -- "$tmp"' EXIT
+fi
 mkdir "$out/$group"
 cp "$tmp/tasks.json" "$out/"
 if [[ $split == train ]]; then
