@@ -132,13 +132,49 @@ def cursor(out, cfg, tasks):
             check(digest(seed)==state['checkpointHash'],'Committed checkpoint damaged')
     return i,group,seed
 
-def run(out, dry, guard):
+def thor_failure(rc, log, fresh, frozen, pending):
+    # Require evidence of a live scene. Never skip startup, infrastructure,
+    # signal, model or checkpoint errors, or advance an evolving harness.
+    if rc != 1 or not frozen or not pending or len(fresh) != 1:
+        return None
+    attempt = next(iter(fresh))
+    if not (attempt/'0000.png').is_file() or not (attempt/'attempt.json').is_file():
+        return None
+    with log.open('rb') as stream:
+        stream.seek(max(0, log.stat().st_size - 65536))
+        tail = stream.read()
+    if b'Error: THOR exited or timed out before observation' not in tail.splitlines():
+        return None
+    if any(e in tail for e in (b'OSError:', b'PermissionError:', b'MemoryError:',
+                                b'No space left', b'KeyboardInterrupt', b'ENOSPC', b'Killed')):
+        return None
+    return attempt
+
+
+def commit_thor_failure(out, attempt, i, game, logs):
+    check(read(out/'state.json')['next'] == i, 'Cursor changed during retry')
+    failure = dict(index=i, game=game, success=False, reason='THOR observation lost', logs=logs)
+    save(attempt/'failure.json', failure)
+    save(out/'state.json', dict(next=i+1, attempt=attempt.name, game=game,
+                                checkpointHash=None, failure=failure))
+
+
+def run(out, dry, guard, thor_fix=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
     for rel,sha in meta['hashes'].items():
         check(digest(out/rel)==sha,'Snapshot changed: '+rel)
     tasks=read(out/'tasks.json')
     i,group,seed=cursor(out,cfg,tasks)
+    if thor_fix:
+        # Opt in only for the pre-fix snapshot. Keep config and runner immutable.
+        adapter = Path('code/src/oracle_adapter.py')
+        check(cfg['FROZEN_EVAL']=='true' and
+              digest(out/'runner/run_cci.py')=='e37cac80320aa7a7d958f4634c30713c685eb2bfc84ea2bc06710c252e406f6f' and
+              digest(out/'runner'/adapter)=='2de6ce29f50d37e4919e3be6606dcd07899ac0112c17794c02ba8484167796ee',
+              'Incompatible THOR recovery snapshot')
+        patch = dict(runner=digest(Path(__file__)), adapter=digest(ROOT/adapter))
+        print('THOR recovery override', patch, flush=True)
     print(out.name, 'next index', i,'of',len(tasks),'mode',cfg['MODE'],'split',cfg['SPLIT'],flush=True)
     if seed.exists():
         h=read(seed)
@@ -158,6 +194,11 @@ def run(out, dry, guard):
     with tempfile.TemporaryDirectory(prefix='embody-job-') as temp:
         tmp=Path(temp)
         shutil.copytree(out/'runner/code/src',tmp/'src')
+        if thor_fix:
+            target = tmp/'src/oracle_adapter.py'
+            shutil.copyfile(ROOT/adapter, target)
+            check(digest(target)==patch['adapter'], 'THOR patch changed during copy')
+            save(out/f'thor-fix-{i}-{uuid.uuid4().hex[:8]}.json', dict(start=i, **patch))
         shutil.copytree(out/'runner/prompts',tmp/'prompts')
         for f in ['package.json','node_modules']: (tmp/f).symlink_to('/app/'+f)
         (tmp/'runs').symlink_to(out.parent)
@@ -170,7 +211,10 @@ def run(out, dry, guard):
         def note(text):
             print(text,flush=True)
             with (out/'status.log').open('a') as log: print(text,file=log)
+        failures = []
         while i<len(tasks):
+            pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
+            before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
             save(tmp/'settings.json',dict(cfg,START=str(i)))
             log=out/f'episode-{i}.log'
             if log.exists(): log=out/f'episode-{i}-retry-{uuid.uuid4().hex[:8]}.log'
@@ -179,9 +223,23 @@ def run(out, dry, guard):
                 rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
                     'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
                     pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
-            if rc or read(out/'state.json')['next']!=i+1:
+            position = read(out/'state.json')['next']
+            if rc or position != i+1:
+                failed = thor_failure(rc, log, set(group.glob(pattern)) - before,
+                                      cfg['FROZEN_EVAL']=='true', position==i)
+                if failed is not None:
+                    failures.append(log.name)
+                    if len(failures) == 1:
+                        note(f'RETRY {i} THOR observation lost, see {log}')
+                        continue
+                    commit_thor_failure(out, failed, i, tasks[i]['game'], failures)
+                    note(f'FAILED {i} THOR retry exhausted, see {log}')
+                    failures = []
+                    i += 1
+                    continue
                 note(f'STOP {i} exit={rc} see {log}')
                 raise SystemExit(rc if rc>0 else 1)
+            failures = []
             note(f'END {i}')
             i+=1
         # Also repair a final upload interrupted after the last task commit.
@@ -198,17 +256,24 @@ def main():
     parser.add_argument('args',nargs='*')
     parser.add_argument('--dry-run',action='store_true')
     parser.add_argument('--adopt-current',action='store_true',help='Use current code/config for a stopped legacy run')
+    parser.add_argument('--thor-fix', action='store_true',
+                        help='Resume a compatible frozen snapshot with the THOR recovery patch')
     a=parser.parse_args()
     check(re.fullmatch('[a-zA-Z0-9_-]+',a.name),'Use the run directory name only')
     out=ROOT/'runs'/a.name
     check(out.is_dir() and not out.is_symlink(),'Unknown run')
     check((ROOT/'.env').is_file(),'Missing project .env')
+    if a.thor_fix:
+        check(a.action=='resume' and (out/'config.json').is_file() and not a.adopt_current,
+              '--thor-fix requires a saved run')
     guard=lock(out/'.run.lock')
     check(guard,'This experiment already has a runner')
     if a.action=='resume' and (out/'config.json').exists():
         # Use the original coordinator even if the checkout was updated.
         saved=out/'runner/run_cci.py'
         check(digest(saved)==read(out/'config.json')['hashes']['runner/run_cci.py'],'Saved runner changed')
+        if a.thor_fix:
+            return run(out, a.dry_run, guard, thor_fix=True)
         if Path(__file__).resolve()!=saved.resolve():
             import runpy
             runpy.run_path(str(saved))['run'](out,a.dry_run,guard)

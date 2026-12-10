@@ -7,6 +7,24 @@ from oracle_adapter import controller_command, execute
 
 
 class AdapterTests(unittest.TestCase):
+    def test_blocked_return_reports_failure_and_invalidates_target(self):
+        from oracle_adapter import restore_pose
+        controller = Mock()
+        agent = dict(position=dict(x=1, y=0, z=1), rotation=dict(y=90), cameraHorizon=30)
+        event = SimpleNamespace(metadata=dict(agent=agent, lastActionSuccess=False,
+                                              errorMessage='hand object collision'))
+        controller.navigate.return_value = controller.env.last_event = event
+        controller.curr_recep = 'cabinet 3'
+        controller.visible_objects = ['pot 1']
+        with patch('oracle_adapter.approach_lamp', side_effect=lambda c, t: restore_pose(c, agent)):
+            feedback, error = execute(controller, 'use desklamp 1')
+        self.assertIn('hand object collision', error)
+        self.assertEqual(feedback, error)
+        self.assertEqual(controller.curr_recep, 'nothing')
+        self.assertEqual(controller.curr_loc['x'], 1)
+        self.assertEqual(controller.visible_objects, [])
+        self.assertEqual(controller.frame_desc, '')
+
     def test_placement_roundtrip(self):
         oracle = object.__new__(OracleAgent)
         for obj, dest in [("book 1", "armchair 1"), ("potato 2", "fridge 1"),

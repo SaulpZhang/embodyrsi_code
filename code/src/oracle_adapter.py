@@ -68,11 +68,27 @@ def approach_lamp(controller, target):
     return False
 
 
+class PoseRestoreError(RuntimeError):
+    """THOR rejected the return trip but still supplied a live observation."""
+
+
+def _pose(agent):
+    return dict(action="TeleportFull", **agent["position"], rotation=agent["rotation"]["y"],
+                horizon=agent["cameraHorizon"], rotateOnTeleport=False)
+
+
 def restore_pose(controller, agent):
-    restored = controller.navigate(dict(action="TeleportFull", **agent["position"],
-        rotation=agent["rotation"]["y"], horizon=agent["cameraHorizon"], rotateOnTeleport=False))
-    if not restored.metadata["lastActionSuccess"]:
-        raise RuntimeError("Could not restore THOR pose after navigation")
+    restored = controller.navigate(_pose(agent))
+    if restored.metadata["lastActionSuccess"]:
+        return
+    # A blocked return (e.g. carrying a pot near an open cabinet) leaves
+    # THOR at the last search pose. Never keep the old interaction target.
+    actual = controller.env.last_event.metadata["agent"]
+    controller.curr_loc = _pose(actual)
+    controller.curr_recep = "nothing"
+    controller.visible_objects, controller.frame_desc = [], ""
+    detail = restored.metadata.get("errorMessage") or "return pose blocked"
+    raise PoseRestoreError(f"Action failed. Could not restore the previous pose ({detail}). Navigate again.")
 
 
 def retry_placement(controller, command):
@@ -119,6 +135,14 @@ def retry_placement(controller, command):
 
 
 def execute(controller, action):
+    try:
+        return _execute(controller, action)
+    except PoseRestoreError as exc:
+        controller.feedback = str(exc)
+        return controller.feedback, controller.feedback
+
+
+def _execute(controller, action):
     command = controller_command(action)
     if command == "look" or (command.startswith("examine ") and command[8:] == controller.curr_recep):
         # BaseAgent's look always says "nothing", even at a full receptacle.
