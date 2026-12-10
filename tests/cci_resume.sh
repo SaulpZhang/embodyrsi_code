@@ -52,6 +52,7 @@ INJECT=1 ./eval_train.sh full > full.log 2>&1 & one=$!
 ./eval_train.sh evolving > evolving.log 2>&1 & two=$!
 wait "$one" && exit 2
 wait "$two"
+cmp runs/full_*/tasks.json runs/evolving_*/tasks.json
 dir=$(echo runs/full_*)
 [[ "$dir" =~ ^runs/full_[0-9]{8}T[0-9]{6}Z$ ]]
 test -f "$dir/full/harness.json"
@@ -60,6 +61,7 @@ test "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["next"])'
 echo 'broken' > "$dir/full/harness.json"
 echo 'changed' > code/src/main.ts
 sed -i 's/MAX_STEPS=50/MAX_STEPS=1/' .env
+echo 'TRAIN_TASKS_PER_TYPE=1' >> .env
 ./resume.sh "${dir#runs/}" --dry-run
 test -d "$dir"
 if INJECT=1 ./resume.sh "${dir#runs/}" > retry-first.log 2>&1; then exit 4; fi

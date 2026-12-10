@@ -113,6 +113,10 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 ./resume.sh <runs下的目录名>
 ```
 
+CCI 训练的每类任务数在 .env 中设置为 TRAIN_TASKS_PER_TYPE=30，也可用 ./eval_train.sh full --per-type 10 临时覆盖。参数为正整数，每类取 min(配额, 该类全部 trial 数)，默认 7 类共 210 个。./eval_train.sh --dry-run full 可预览数量。独立评测与训练后的 valid_unseen 均使用完整划分。
+
+抽样固定种子 42，每轮每个尚有配额的类别各取一个，打乱轮内顺序。优先覆盖新场景、该类较少访问的场景和目标物体，再平衡场景与容器。每种任务、物体、容器和场景组合先取一个 trial，组合耗尽后再从剩余 trial 取样。同一数据版本和配额下，各模式共用相同顺序。增加配额时保留原序列前缀。恢复以已保存的 tasks.json 为准。
+
 新建的 ./eval_train.sh 实验在全部训练任务提交后自动跑一次完整 valid_unseen，沿用原模式、同一实验目录和同一个 SwanLab run。full 和 evolving 使用训练最后提交的 Harness，fixed 使用初始配置，solo 使用指定的训练检查点。评测阶段冻结演进。train 和 test 的 successes、success_rate 分别按各自启动的任务次数计数。./eval_seen.sh 和 ./eval_unseen.sh 仍可单独启动。
 
 训练进度保存在 state.json，评测清单、进度和日志保存在 valid_unseen/ 下。两个阶段的轨迹按 split 区分。任一阶段中断都使用 ./resume.sh <当前目录名> 恢复，评测中断时直接从未提交的评测任务继续。旧快照按其原始流程恢复。

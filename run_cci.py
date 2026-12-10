@@ -64,6 +64,8 @@ def settings(env):
         'process.stdout.write(JSON.stringify(require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[1],"utf8"))))',env]))
     keys='TASK_MODEL CTA_MODEL TASK_BASE_URL CTA_BASE_URL TASK_THINKING CTA_THINKING MAX_STEPS MAX_CALLS TEMPERATURE REPETITION_PENALTY MAX_OUTPUT_TOKENS SWANLAB_MODE SWANLAB_PROJECT'.split()
     cfg={k:values.get(k) for k in keys}
+    if 'TRAIN_TASKS_PER_TYPE' in values:
+        cfg['TRAIN_TASKS_PER_TYPE'] = values['TRAIN_TASKS_PER_TYPE']
     cfg['SWANLAB_MODE']=values.get('SWANLAB_MODE','local')
     for k in ('TASK_BASE_URL','CTA_BASE_URL'):
         url=urlsplit(cfg[k] or '')

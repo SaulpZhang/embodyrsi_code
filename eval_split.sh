@@ -11,13 +11,14 @@ case "$split" in
 esac
 usage() {
   cat <<HELP
-Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json]
+Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json] [--per-type N]
+  --per-type N  Train only. Positive integer overriding TRAIN_TASKS_PER_TYPE (default 30).
   full      TASK + CTA from runs/EXPERIMENT/full/harness.json
   solo      TASK only from a full checkpoint
   evolving  TASK only from runs/EXPERIMENT/evolving/harness.json
   fixed     TASK baseline without a checkpoint
 A file can be harness.json or a training episode's updated.json.
-All $split tasks, separate runs/MODE_UTC-TIMESTAMP output.
+Train uses up to N trials per type. Evaluation uses the full split.
 Train automatically runs frozen valid_unseen in the same experiment after the last task.
 On train, full and evolving update their own harness after each episode.
 Omit the checkpoint for fresh training. A supplied checkpoint seeds a new run
@@ -26,7 +27,21 @@ HELP
 }
 die() { echo "$*" >&2; exit 1; }
 dry=0
-if [[ ${1:-} == --dry-run ]]; then dry=1; shift; fi
+per_type=''
+positional=()
+while (( $# )); do
+  case "$1" in
+    --dry-run) dry=1 ;;
+    --per-type)
+      [[ $split == train ]] || die "--per-type is only valid for train"
+      [[ -z $per_type && $# -ge 2 && $2 =~ ^[1-9][0-9]*$ ]] || die "Specify --per-type once with a positive integer"
+      per_type=$2
+      shift ;;
+    *) positional+=("$1") ;;
+  esac
+  shift
+done
+set -- "${positional[@]}"
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
   fixed) [[ $# == 1 ]] || die "fixed takes no harness" ;;
@@ -68,10 +83,18 @@ unset EMBODY_ATTEMPT
 cp -R code prompts "$tmp/"
 cp run_cci.py "$tmp/"
 ln -s "$root/.secrets" "$tmp/.secrets"
-count=$(python - "$mode" "$src" "$tmp" "$split" <<'PY'
+cp .env "$tmp/.env"
+if [[ $split == train ]]; then
+  if [[ -z $per_type ]]; then
+    per_type=$(node -e 'const env = require("node:util").parseEnv(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(env.TRAIN_TASKS_PER_TYPE ?? "30")' "$tmp/.env")
+  fi
+  [[ $per_type =~ ^[1-9][0-9]*$ ]] || die "TRAIN_TASKS_PER_TYPE must be a positive integer"
+  printf '\nTRAIN_TASKS_PER_TYPE=%s\n' "$per_type" >> "$tmp/.env"
+fi
+count=$(python -B - "$mode" "$src" "$tmp" "$split" "$per_type" <<'PY'
 import base64, json, os, random, sys
 from pathlib import Path
-mode, source, tmp, split = sys.argv[1:]
+mode, source, tmp, split, per_type = sys.argv[1:]
 tmp = Path(tmp)
 if source:
     raw = Path(source).read_bytes()
@@ -94,7 +117,12 @@ def manifest(split, folder):
     paths = sorted(root.glob('*/*/traj_data.json'))
     if not paths:
         raise SystemExit(f'No {split} tasks found')
-    random.Random(42).shuffle(paths)
+    if split == 'train':
+        sys.path.insert(0, str(tmp/'code/src'))
+        from train_sampling import sample_train
+        paths = sample_train(paths, int(per_type))
+    else:
+        random.Random(42).shuffle(paths)
     tasks = [dict(index=i, path=str(p.relative_to(root)), game=json.loads(p.read_text())['task_id'])
              for i,p in enumerate(paths)]
     if len({t['game'] for t in tasks}) != len(tasks):
@@ -106,14 +134,12 @@ count = manifest(split, tmp)
 if split == 'train':
     unseen = tmp/'valid_unseen'
     unseen.mkdir()
-    count = f'{count} valid_unseen_tasks={manifest("valid_unseen", unseen)}'
+    count = f'{count} per_type={per_type} seed=42 valid_unseen_tasks={manifest("valid_unseen", unseen)}'
 print(count)
 PY
 )
 unset EMBODY_UNSEEN_MANIFEST
 grep -q EMBODY_EVAL_MANIFEST "$tmp/code/src/world.py" || die "world.py lacks full-split support"
-# Keep model, sampling, budget and SwanLab settings. Never source .env as shell code.
-cp .env "$tmp/.env"
 if grep -Eq '^SWANLAB_MODE=online[[:space:]]*$' "$tmp/.env"; then
   [[ -s .secrets/swanlab.key ]] || die "Missing SwanLab key"
 fi
