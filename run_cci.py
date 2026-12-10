@@ -159,7 +159,7 @@ def commit_thor_failure(out, attempt, i, game, logs):
                                 checkpointHash=None, failure=failure))
 
 
-def run(out, dry, guard, thor_fix=False, context_fix=False):
+def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
     for rel,sha in meta['hashes'].items():
@@ -182,6 +182,16 @@ def run(out, dry, guard, thor_fix=False, context_fix=False):
         files = {name:digest(ROOT/'code/src'/name)
                  for name in ('oracle_adapter.py','completions.ts','context.ts','actions.ts')}
         patch = dict(runner=digest(Path(__file__)), files=files)
+        if skill_read:
+            originals = {
+                'code/src/agents.ts':'a789023ac839c3e066ae11df2f9a51c8a116de6a19abd11faeb794bd7c8a48b0',
+                'prompts/task/system.md':'9e527c29549e36566e5b19157ac258139a00c8bf338a1416f5cb2a8b3e5a4aaf',
+                'prompts/cta/system.md':'f54eb02a349c3e2c9b95790352b433ec0f3e5c654b1f85de8596e310c0949da9',
+            }
+            for path, sha in originals.items():
+                check(digest(out/'runner'/path)==sha, 'Incompatible skill prompt snapshot: '+path)
+            files['agents.ts']=digest(ROOT/'code/src/agents.ts')
+            patch['prompts']={path:digest(ROOT/path) for path in originals if path.startswith('prompts/')}
         print('Context and THOR recovery override', patch, flush=True)
     if thor_fix:
         # Opt in only for the pre-fix snapshot. Keep config and runner immutable.
@@ -211,7 +221,11 @@ def run(out, dry, guard, thor_fix=False, context_fix=False):
     with tempfile.TemporaryDirectory(prefix='embody-job-') as temp:
         tmp=Path(temp)
         shutil.copytree(out/'runner/code/src',tmp/'src')
+        shutil.copytree(out/'runner/prompts',tmp/'prompts')
         if context_fix:
+            for path, sha in patch.get('prompts',{}).items():
+                shutil.copyfile(ROOT/path, tmp/path)
+                check(digest(tmp/path)==sha, 'Skill prompt changed during copy')
             for name, sha in files.items():
                 target = tmp/'src'/name
                 shutil.copyfile(ROOT/'code/src'/name, target)
@@ -222,7 +236,6 @@ def run(out, dry, guard, thor_fix=False, context_fix=False):
             shutil.copyfile(ROOT/adapter, target)
             check(digest(target)==patch['adapter'], 'THOR patch changed during copy')
             save(out/f'thor-fix-{i}-{uuid.uuid4().hex[:8]}.json', dict(start=i, **patch))
-        shutil.copytree(out/'runner/prompts',tmp/'prompts')
         for f in ['package.json','node_modules']: (tmp/f).symlink_to('/app/'+f)
         (tmp/'runs').symlink_to(out.parent)
         shutil.copyfile(ROOT/'.env',tmp/'.env')
@@ -284,7 +297,10 @@ def main():
                        help='Resume compatible snapshots with context and THOR fixes')
     fixes.add_argument('--thor-fix', action='store_true',
                         help='Resume a compatible frozen snapshot with the THOR recovery patch')
+    parser.add_argument('--skill-read', action='store_true',
+                        help='Also load the mandatory skill reading prompts for a --context-fix resume')
     a=parser.parse_args()
+    check(not a.skill_read or a.context_fix, '--skill-read requires --context-fix')
     check(re.fullmatch('[a-zA-Z0-9_-]+',a.name),'Use the run directory name only')
     out=ROOT/'runs'/a.name
     check(out.is_dir() and not out.is_symlink(),'Unknown run')
@@ -299,7 +315,7 @@ def main():
         saved=out/'runner/run_cci.py'
         check(digest(saved)==read(out/'config.json')['hashes']['runner/run_cci.py'],'Saved runner changed')
         if a.thor_fix or a.context_fix:
-            return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix)
+            return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix, skill_read=a.skill_read)
         if Path(__file__).resolve()!=saved.resolve():
             import runpy
             runpy.run_path(str(saved))['run'](out,a.dry_run,guard)

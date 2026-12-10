@@ -203,7 +203,12 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       body.tool_choice="required";
       body.parallel_tool_calls=false;
     }
-    if (selecting) actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining || phase==="decide");
+    if (selecting) {
+      // A CTA suggestion may make a different skill relevant before the final action.
+      if (phase==="decide" && hasSkills && Array.isArray(body.tools))
+        body.tools=body.tools.filter(t=>t.function.name==="read" || actionNames.has(t.function.name));
+      actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining || (phase==="decide" && !hasSkills));
+    }
     return body;
   };
   // Pi schedules compaction on agent_end, after the last assistant message.

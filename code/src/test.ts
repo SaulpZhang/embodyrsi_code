@@ -191,6 +191,7 @@ try {
     try {
       await bot.ask("plan",view,undefined,2,role==="TASK"?async()=>({data:{phase:"propose"}}):undefined);
       const system=JSON.parse(payloads[0])[0].content;
+      assert(system.includes("MUST call read") && system.includes("read the full SKILL.md before deciding"));
       assert(system.includes("<available_skills>") && system.includes("<description>"+role+" procedure</description>"));
       assert(system.includes("<location>/work/"+skillPath+"</location>"));
       assert(!system.includes("private body") && !system.includes("broken/SKILL.md"));
