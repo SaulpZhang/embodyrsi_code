@@ -2,10 +2,10 @@ import {normalizeSkillNames} from "./skill-names.ts";
 import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
 import { restore, materialize, type View } from "./harness.ts";
-import { plan, choose, type Ask } from "./protocol.ts";
+import { episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { config, mind, type Role } from "./agents.ts";
 import assert from "node:assert/strict";
@@ -52,7 +52,7 @@ async function episode(index:number) {
   if (!offline && !learn && cfg.mode!=="fixed" && !initial) throw Error("Missing checkpoint "+checkpoint);
   const notes = {TASK:restore(initial?.TASK),CTA:restore(initial?.CTA)};
   console.log("Episode", dir);
-  const record = (e:object) => appendFileSync(dir + "/events.jsonl",JSON.stringify(e)+"\n");
+  const record = episodeRecorder(dir);
   record({index, split:cfg.split, mode:cfg.mode, task:cfg.TASK.id, cta:cfg.CTA?.id,
     inputFiles:Object.fromEntries(Object.entries(notes).map(([k,v])=>[k,Object.keys(v.files)])), maxSteps:cfg.steps, maxCalls:Number.isFinite(cfg.calls)?cfg.calls:"unlimited"});
   const history:View[]=[];

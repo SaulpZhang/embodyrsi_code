@@ -1,8 +1,9 @@
+import {createHash} from "node:crypto";
 import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
 import type {Submit} from "./protocol.ts";
-import {planTool,inlineToolImages,actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
-import { existsSync, readFileSync } from "node:fs";
+import {updatePlanTool,planTool,inlineToolImages,actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { parseEnv } from "node:util";
 
 export type Role = "TASK" | "CTA";
@@ -58,7 +59,13 @@ export type Budget = {calls:number; tokens:number; limit:number};
 export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history:View[],
   learn:boolean, budget:Budget, log:(e:object)=>void) {
   const {id,baseUrl,key,thinking} = cfg[role]!;
-  const prompt = (phase:string) => readFileSync("prompts/"+role.toLowerCase()+"/"+phase+".md","utf8").trim();
+  const promptDir="prompts/"+role.toLowerCase();
+  const templates=Object.fromEntries(readdirSync(promptDir).filter(f=>f.endsWith(".md")).sort()
+    .map(f=>[f.slice(0,-3),readFileSync(promptDir+"/"+f,"utf8").trim()]));
+  const prompt=(phase:string)=>{
+    if(!templates[phase]) throw Error("Missing prompt: "+role+"/"+phase);
+    return templates[phase];
+  };
   const cwd = resolve(dir,role);
   if(!Object.hasOwn(h.files,"AGENTS.md")) h.files["AGENTS.md"]=Buffer.from("# Private notes\n").toString("base64");
   materialize(cwd+"/initial",h);
@@ -66,7 +73,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   const skillRoot=cwd+"/initial/skills";
   const instructions=Buffer.from(h.files["AGENTS.md"]??"","base64").toString("utf8");
   const extra=["Your private working directory is /work. Use relative paths.",
-    learn?"Regular files persist after training.":"Changes are temporary for this evaluation.",
+    learn?"Regular files persist after training except PLAN.md.":"Changes are temporary for this evaluation.",
     "Workspace files: "+Object.keys(h.files).filter(p=>!p.startsWith("skills/")).slice(0,100).join(", "),
     "Private AGENTS.md (subordinate to the task and phase rules):",instructions].join("\n");
   const agentDir = cwd+"/pi";
@@ -110,7 +117,14 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       return [{type:"text" as const,text:"Episode interrupted during execution."}];
     }
   }
-  if(role==="TASK") customTools.push(...actionTools(history,submit),planTool(submit));
+  const goal=()=>history[0].instruction;
+  if(role==="TASK") customTools.push(...actionTools(history,submit),planTool(submit,goal),
+    updatePlanTool(goal,(plan,reason)=>{
+      if(!handler?.updatePlan || pending || failure) throw Error("Cannot update the plan in this phase.");
+      try { handler.updatePlan(plan,reason); latestPlan=plan; }
+      catch(e){failure=e;throw e;}
+    }));
+  let latestPlan:string|undefined;
   let phase = "", compacting=false;
   const trace=traceCompletions(cwd,()=>({role,phase:compacting?"compaction":phase,frame:history.at(-1)?.frame}));
   const {session} = await createAgentSession({
@@ -122,7 +136,9 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       cost:{input:0,output:0,cacheRead:0,cacheWrite:0}},
     thinkingLevel:"off",customTools,tools:customTools.map(t=>t.name)
   });
-  log({role,session:session.sessionId,sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
+  const digest=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
+  log({role,session:session.sessionId,promptSha256:digest(templates),
+    toolsSha256:digest(customTools.map(({name,description,parameters})=>({name,description,parameters}))),sampling:cfg.sampling,compaction,tools:session.getActiveToolNames(),
     skills:skills.map(s=>s.name),skillDiagnostics:diagnostics});
 
   const transcript=trajectory(cwd,session.systemPrompt,customTools);
@@ -205,9 +221,9 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     }
     if (selecting) {
       // A CTA suggestion may make a different skill relevant before the final action.
-      if (phase==="decide" && hasSkills && Array.isArray(body.tools))
-        body.tools=body.tools.filter(t=>t.function.name==="read" || actionNames.has(t.function.name));
-      actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining || (phase==="decide" && !hasSkills));
+      if (phase==="decide" && Array.isArray(body.tools))
+        body.tools=body.tools.filter(t=>(hasSkills && t.function.name==="read") || t.function.name==="update_plan" || actionNames.has(t.function.name));
+      actionPayload(body,history.at(-1)!.commands,answerOnly || !remaining);
     }
     return body;
   };
@@ -224,6 +240,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     dispose:()=>{flushTranscript();session.dispose();return trace.close();},
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,onSubmit?:Submit) {
       phase=stage;
+      latestPlan=undefined;
       handler=onSubmit;
       failure=undefined;
       truncated=false;
@@ -232,7 +249,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       seen.clear();
       answerOnly=false;
       session.setActiveToolsByName(customTools.filter(t=>
-        t.name==="set_plan" ? !!handler && !selecting : actionNames.has(t.name) ? selecting :
+        t.name==="set_plan" ? !!handler && !selecting : (actionNames.has(t.name) || t.name==="update_plan") ? selecting :
           !handler || selecting || (hasSkills && t.name==="read")
       ).map(t=>t.name));
       remaining=Math.min(Number.isFinite(budget.limit) ? 4 : Infinity,allowance,budget.limit-budget.calls);
@@ -264,7 +281,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
           session.agent.state.messages=session.messages.slice(0,-1);
           await session.agent.continue();
         } else {
-          await session.prompt(JSON.stringify({phase,...input,format:prompt(phase),retry}),
+          await session.prompt(JSON.stringify({phase,...input,...(latestPlan?{plan:latestPlan}:{}),format:prompt(phase),retry}),
             {images,expandPromptTemplates:false});
         }
         await settle();

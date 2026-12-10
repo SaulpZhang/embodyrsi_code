@@ -6,7 +6,11 @@ import type {Role} from "./agents.ts";
 
 export type Harness={files:Record<string,string>};
 export function restore(old?:any):Harness {
-  if(old?.files) return structuredClone(old);
+  if(old?.files) {
+    const h=structuredClone(old);
+    delete h.files["PLAN.md"];
+    return h;
+  }
   const files:Record<string,string>=Object.create(null);
   const add=(p:string,s:string)=>files[p]=Buffer.from(s).toString("base64");
   if(old?.memory) add("memory.md",old.memory);
@@ -35,6 +39,7 @@ export function snapshot(role:Role):Harness {
   function visit(prefix:string) {
     for(const e of fs.readdirSync(box(role)+"/"+prefix,{withFileTypes:true})) {
       const p=prefix+e.name;
+      if(p==="PLAN.md") continue;
       if(e.isDirectory()) visit(p+"/");
       else if(e.isFile()) {
         const path=box(role)+"/"+p;

@@ -3,15 +3,14 @@ import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
 import type { View } from "./harness.ts";
 
 export const actionNames=new Set(["alfworld_action"]);
-export type Proposal={command:string; reason:string; callId:string; updatedPlan?:string};
+export type Proposal={command:string; reason:string; callId:string};
 type SubmitTool=(proposal:Proposal)=>Promise<Array<{type:"text";text:string}|{type:"image";mimeType:string;data:string}>>;
 export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] {
   return [{name:"alfworld_action",label:"ALFWorld action",
     description:"Execute one current command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
     parameters:Type.Object({
       command:Type.String({description:"Copy one exact entry from the latest observation's commands, including numbers."}),
-      reason:Type.Optional(Type.String({description:"Brief evidence for this proposal."})),
-      updatedPlan:Type.Optional(Type.String({description:"Complete revised plan if needed."}))
+      reason:Type.String({minLength:1,description:"Brief evidence linking the action to the observation and global plan."})
     },{additionalProperties:false}),
     async execute(callId:string,args:any) {
       const {command}=args;
@@ -24,7 +23,8 @@ export function actionTools(history:View[], submit:SubmitTool):ToolDefinition[] 
           commands:options
         }));
       }
-      const content=await submit({command,reason:args.reason??"",callId,updatedPlan:args.updatedPlan?.trim()});
+      if(typeof args.reason!=="string" || !args.reason.trim()) throw Error("Provide a nonblank reason for this action.");
+      const content=await submit({command,reason:args.reason.trim(),callId});
       return {content,
         details:{command,callId},terminate:true};
     }}];
@@ -40,13 +40,41 @@ export function actionPayload(body:Record<string,any>,commands:string[],actionOn
   body.parallel_tool_calls=false;
 }
 
-export function planTool(submit:SubmitTool):ToolDefinition {
-  return {name:"set_plan",label:"Global plan",description:"Record your complete initial or revised plan without moving.",
-    parameters:Type.Object({plan:Type.String({minLength:1})},{additionalProperties:false}),
+const planSchema=Type.Object({
+  subgoals:Type.Array(Type.String({minLength:1}),{minItems:1,description:"All subgoals in order. Prefix completed items with [x] and pending ones with [ ]."}),
+  currentFocus:Type.String({minLength:1,description:"Current objective within the plan."}),
+  observedConstraints:Type.Array(Type.String({minLength:1}),{description:"Verified constraints and discoveries. Use [] if none."})
+},{additionalProperties:false});
+
+function line(s:string) {
+  if(typeof s!=="string" || !s.trim()) throw Error("Plan entries must be nonblank.");
+  return s.trim().replace(/\s+/g," ");
+}
+export function renderPlan(goal:string,p:{subgoals:string[],currentFocus:string,observedConstraints:string[]}) {
+  if(!p.subgoals.length) throw Error("Include at least one subgoal.");
+  const items=p.subgoals.map(line).map(s=>"- "+(/^\[[ xX]\]/.test(s)?s:"[ ] "+s));
+  const constraints=p.observedConstraints.map(line).map(s=>"- "+s);
+  return ["# Global Plan","## Goal",line(goal),"## Subgoals",items.join("\n"),
+    "## Current Focus",line(p.currentFocus),"## Observed Constraints",constraints.join("\n")||"None observed."].join("\n\n");
+}
+
+export function planTool(submit:SubmitTool,goal:()=>string):ToolDefinition {
+  return {name:"set_plan",label:"Global plan",description:"Record the initial plan or its response to the initial review. The environment supplies the goal.",
+    parameters:Type.Object({plan:planSchema},{additionalProperties:false}),
     async execute(callId:string,args:any){
-      const command=args.plan.trim();
-      if(!command) throw Error("Empty plan");
+      const command=renderPlan(goal(),args.plan);
       return {content:await submit({command,callId,reason:""}),details:{callId},terminate:true};
+    }};
+}
+
+export function updatePlanTool(goal:()=>string,update:(plan:string,reason:string)=>void):ToolDefinition {
+  return {name:"update_plan",label:"Update global plan",
+    description:"Revise the complete plan based on evidence. Preserve completed and pending subgoals. No environment step. Follow with an action.",
+    parameters:Type.Object({plan:planSchema,reason:Type.String({minLength:1,description:"What changed and why?"})},{additionalProperties:false}),
+    async execute(callId:string,args:any){
+      const plan=renderPlan(goal(),args.plan);
+      update(plan,line(args.reason));
+      return {content:[{type:"text",text:JSON.stringify({plan,executed:false,next:"Continue the current phase and submit alfworld_action with a reason."})}],details:{callId}};
     }};
 }
 

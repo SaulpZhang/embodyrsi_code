@@ -2,11 +2,11 @@ import "./skill-names.test.ts";
 import "./actions.test.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { plan, choose, type Ask } from "./protocol.ts";
+import { episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
 import { toolsFor, restore, materialize } from "./harness.ts";
 import { config, mind } from "./agents.ts";
 
-const root=mkdtempSync("/tmp/embody-");
+const root=mkdtempSync((process.env.TMPDIR||"/tmp")+"/embody-");
 const view={frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
   commands:["go to desk 1","go to shelf 1"]};
 const calls:string[]=[];
@@ -67,7 +67,10 @@ for(const role of ["TASK","CTA"] as const) {
     "---\nname: second\ndescription: "+role+" procedure\n---\n"+role+" private body"},role);
 }
 const criticNext=snapshot("CTA");
+await invoke("write",{path:"PLAN.md",content:"old episode"});
 const next=snapshot("TASK");
+assert(!("PLAN.md" in next.files));
+assert(!("PLAN.md" in restore({files:{"PLAN.md":"b2xk"}}).files));
 assert(!("badlink" in next.files));
 assert(!("note.md" in snapshot("CTA").files));
 materialize(box("TASK"),next,"TASK");
@@ -106,6 +109,7 @@ let forceEmpty=false;
 let repeatTool="";
 let direct=false;
 let skillTrial=false;
+const draft=(name:string)=>({subgoals:[name],currentFocus:"Search",observedConstraints:[]});
 const server=createServer(async (req,res)=>{
   assert(!req.headers["x-embody-local-trace"]);
   let raw="";
@@ -121,7 +125,7 @@ const server=createServer(async (req,res)=>{
   if(skillTrial && (turns===1 || body.model==="modelA")){
     const name=turns===1?"read":"set_plan";
     assert(body.tools.some((t:any)=>t.function.name===name));
-    const args=name==="read"?{path:"/work/"+skillPath}:{plan:"Use skill"};
+    const args=name==="read"?{path:"/work/"+skillPath}:{plan:draft("Use skill")};
     const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"skill_"+turns,
       function:{name,arguments:JSON.stringify(args)}}]};
     res.write("data: "+JSON.stringify({model:body.model,choices:[{index:0,delta,finish_reason:"tool_calls"}]})+"\n\n");
@@ -136,8 +140,14 @@ const server=createServer(async (req,res)=>{
   }
   if (repeatTool && body.tool_choice==="none") direct=true;
   if ((interaction && body.model==="modelA") || (repeatTool && !direct && turns<=4)) {
+    const revise=interaction && (turns===1 || turns===4);
+    const name=interaction?(revise?"update_plan":"alfworld_action"):repeatTool;
+    if(interaction) assert(body.tools.some((t:any)=>t.function.name===name));
+    const args=revise?{plan:draft(turns===1?"PLAN_ONE":"PLAN_TWO"),reason:"new evidence"}:
+      interaction?{command:turns===2?"go to desk 1":"go to shelf 1",reason:"visible"}:
+      repeatTool==="bash"?{command:"pwd; id -u"}:{};
     const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"call_"+turns,
-      function:{name:interaction?"alfworld_action":repeatTool,arguments:interaction?JSON.stringify({command:turns===1?"go to desk 1":"go to shelf 1",updatedPlan:turns===1?"PLAN_ONE":turns===3?"PLAN_TWO":undefined}):repeatTool==="bash"?JSON.stringify({command:"pwd; id -u"}):"{}"}}]};
+      function:{name,arguments:JSON.stringify(args)}}]};
     for(const choice of [{index:0,delta,finish_reason:null},{index:0,delta:{},finish_reason:"tool_calls"}])
       res.write("data: "+JSON.stringify({model:body.model,choices:[choice]})+"\n\n");
     res.end("data: [DONE]\n\n");
@@ -180,7 +190,7 @@ try {
     assert.equal(chat.messages.filter((m:any)=>m.role==="user").length,11);
     assert.equal(chat.messages.filter((m:any)=>m.role==="assistant").length,11);
     const path=root+"/compact/"+role+"/completions/";
-    const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
+    const calls=readdirSync(path).sort().filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert(calls.some(c=>c.phase==="compaction" && c.response.choices[0].message.content==="SUMMARY_MARKER"));
   }
   skillTrial=true;
@@ -212,7 +222,7 @@ try {
       await bot.ask("plan",view,undefined,Infinity);
       assert(direct && turns===(name==="alfworld_action"?2:3));
       assert(logs.some(e=>e.type==="direct_answer" && e.tool===name));
-      if(name==="bash") assert(payloads.at(-1)!.includes("/work") && payloads.at(-1)!.includes("45001"));
+      if(name==="bash") assert(payloads.at(-1)!.includes("/work") && payloads.at(-1)!.includes(process.env.EMBODY_UID_BASE||"45001"));
       console.log("PASS loop recovery",name,turns);
     } finally {await bot.dispose();}
   }
@@ -223,49 +233,54 @@ try {
   const ask:Ask=(role,phase,input,frame,hold,update)=>bots[role].ask(phase,input,undefined,Infinity,update);
   try {
     const executed:string[]=[];
-    const flow={ask,critic:true,log:()=>{},execute:async(action:string)=>{
+    const flow={ask,critic:true,log:episodeRecorder(root+"/single"),execute:async(action:string)=>{
       executed.push(action);
       return {...view,previous:action,feedback:"ARRIVED"};
     }};
     writeFileSync(root+"/single/0000.png","frame");
     const one=await choose(flow,view,"initial");
-    assert.equal(turns,3);
+    assert.equal(turns,5);
     assert.equal(one.action,"go to shelf 1");
-    assert.equal(one.plan,"PLAN_TWO");
+    assert(one.plan.includes("PLAN_TWO") && one.plan.includes(view.instruction));
     assert.equal(one.dialogue.length,1);
-    assert(payloads[1].includes("PLAN_ONE"));
-    assert(payloads[2].includes("CHECK_RIGHT_MARKER") && payloads[2].includes("go to desk 1"));
-    assert(JSON.parse(payloads[2]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
+    assert(payloads[2].includes("PLAN_ONE"));
+    assert(payloads[3].includes("CHECK_RIGHT_MARKER") && payloads[3].includes("go to desk 1"));
+    assert(JSON.parse(payloads[3]).some((m:any)=>m.role==="assistant" && m.tool_calls?.length));
     const two=await choose(flow,view,one.plan);
-    assert.equal(turns,6);
+    assert.equal(turns,8);
     assert.deepEqual(executed,["go to shelf 1","go to shelf 1"]);
-    const next=JSON.parse(payloads[3]);
-    assert.deepEqual(next.map((m:any)=>m.role),["system","user","assistant","tool","assistant","tool"]);
+    const next=JSON.parse(payloads[5]);
+    assert.deepEqual(next.map((m:any)=>m.role),["system","user",...Array(4).fill(["assistant","tool"]).flat()]);
     assert.equal(next.at(-1).content[1].type,"image_url");
     assert(next.at(-1).content[0].text.includes("ARRIVED"));
-    assert.equal(JSON.parse(next[3].content).executed,false);
-    assert.equal(two.plan,"PLAN_TWO");
-    assert(JSON.stringify(JSON.parse(payloads[3]).at(-1)).includes("PLAN_TWO"));
-    assert(JSON.stringify(JSON.parse(payloads[4]).at(-1)).includes("PLAN_TWO"));
+    assert.equal(JSON.parse(next[5].content).executed,false);
+    assert.equal(two.plan,one.plan);
+    assert.equal(readFileSync(root+"/single/TASK/PLAN.md","utf8"),two.plan);
+    const changes=readFileSync(root+"/single/events.jsonl","utf8").trim().split("\n").map(x=>JSON.parse(x)).filter(e=>e.globalPlan);
+    assert.deepEqual(changes.map(e=>e.phase),["propose","decide"]);
+    assert.equal(changes[1].previousPlan,changes[0].globalPlan);
+    assert.equal(changes[1].reason,"new evidence");
+    assert(JSON.stringify(next.at(-1)).includes("PLAN_TWO"));
+    assert(JSON.stringify(JSON.parse(payloads[6]).at(-1)).includes("PLAN_TWO"));
     console.log("PASS single CTA review, same Pi context, action revision and dynamic plan propagation");
   } finally {await bots.TASK.dispose();await bots.CTA.dispose();}
   for(const role of ["TASK","CTA"]) {
     const chat=JSON.parse(readFileSync(root+"/single/"+role+"/trajectory.json","utf8"));
     assert.deepEqual(Object.keys(chat),["tools","messages"]);
     assert.equal(chat.messages[0].role,"system");
-    assert.equal(chat.messages.filter((m:any)=>m.role==="assistant").length,role==="TASK"?4:2);
+    assert.equal(chat.messages.filter((m:any)=>m.role==="assistant").length,role==="TASK"?6:2);
     assert.equal(chat.tools.some((t:any)=>t.function.name==="alfworld_action"),role==="TASK");
     if(role==="TASK"){
       const ids=chat.messages.flatMap((m:any)=>m.tool_calls?.map((c:any)=>c.id)??[]);
-      assert.equal(ids.length,4);
+      assert.equal(ids.length,6);
       assert.deepEqual(ids,chat.messages.filter((m:any)=>m.role==="tool").map((m:any)=>m.tool_call_id));
     }
     const path=root+"/single/"+role+"/completions/";
-    const calls=readdirSync(path).filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
-    assert.equal(calls.length,role==="TASK"?4:2);
-    assert.deepEqual(calls[0].request.messages,JSON.parse(payloads[role==="TASK"?0:1]));
+    const calls=readdirSync(path).sort().filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
+    assert.equal(calls.length,role==="TASK"?6:2);
+    assert.deepEqual(calls[0].request.messages,JSON.parse(payloads[role==="TASK"?0:2]));
     assert(calls.every(c=>c.role===role && c.status==="complete"));
-    if(role==="TASK") assert.equal(calls[0].response.choices[0].message.tool_calls[0].function.name,"alfworld_action");
+    if(role==="TASK") assert.deepEqual(calls.map(c=>c.response.choices[0].message.tool_calls[0].function.name),["update_plan","alfworld_action","update_plan","alfworld_action","alfworld_action","alfworld_action"]);
     else assert.equal(calls[0].response.choices[0].message.content,"CHECK_RIGHT_MARKER");
   }
   const retryEvents:any[]=[];
@@ -273,7 +288,7 @@ try {
   try {
     turns=0; forceLength=true;
     const result=await retryBot.ask("propose",view,undefined,Infinity,async()=>({data:{executed:true}}));
-    assert.equal(result,"go to shelf 1");
+    assert.equal(result,"visible\ngo to desk 1");
     assert.equal(turns,2);
     assert.equal(retryEvents.filter(e=>e.type==="length_retry").length,1);
     assert.equal(retryEvents.filter(e=>e.proposal).length,1);

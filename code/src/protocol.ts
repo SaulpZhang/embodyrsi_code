@@ -1,8 +1,12 @@
+import {appendFileSync,renameSync,writeFileSync} from "node:fs";
 import type { Role } from "./agents.ts";
 import type { View } from "./harness.ts";
 import type { Proposal } from "./actions.ts";
 
-export type Submit=(proposal:Proposal)=>Promise<{data:object;frame?:string}>;
+export type Submit={
+  (proposal:Proposal):Promise<{data:object;frame?:string}>;
+  updatePlan?:(plan:string,reason:string)=>void;
+};
 export type Ask = (role:Role,phase:string,input:object,frame?:string,hold?:number,
   submit?:Submit)=>Promise<string>;
 type Flow = {ask:Ask; critic:boolean; log:(e:object)=>void; execute:(action:string)=>Promise<View>};
@@ -16,13 +20,14 @@ export async function plan({ask,critic,log}:Flow,view:View) {
   const hold=critic?3:2;
   let plan="",advice="PASS";
   const submit=(review:boolean):Submit=>async p=>{
+    const previousPlan=plan;
     plan=p.command;
+    log({globalPlan:plan,...(previousPlan?{previousPlan,phase:"revise",advice}:{phase:"plan"})});
     if(review && critic){
       advice=verdict(await ask("CTA","plan",{...view,plan},view.frame,hold+1));
       log({planningRound:1,plan,advice});
       if(advice!=="PASS") return {data:{phase:"revise",plan,advice}};
     }
-    log({globalPlan:plan});
     return {data:{phase:"propose",plan,commands:view.commands}};
   };
   await ask("TASK","plan",view,view.frame,hold+(critic?2:0),submit(true));
@@ -33,29 +38,45 @@ export async function plan({ask,critic,log}:Flow,view:View) {
 export async function choose({ask,critic,log,execute}:Flow,view:View,plan:string) {
   let proposal="",first="",action="",advice="PASS";
   const dialogue:{proposal:string;advice:string}[]=[];
-  const submit=(phase:"propose"|"decide"):Submit=>async p=>{
-    if(!view.commands.includes(p.command)) throw Error("Invalid Task command: "+p.command);
-    if(p.updatedPlan && p.updatedPlan!==plan){
-      log({frame:view.frame,phase,previousPlan:plan,globalPlan:p.updatedPlan});
-      plan=p.updatedPlan;
-    }
-    if(phase==="propose"){
-      first=p.command;
-      proposal=[p.reason,first].filter(Boolean).join("\n");
-      if(critic){
-        advice=verdict(await ask("CTA","review",{...view,plan,proposal},view.frame,1));
-        dialogue.push({proposal,advice});
-        log({frame:view.frame,round:1,plan,proposal,advice});
-        if(advice!=="PASS") return {data:{phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
+  const submit=(phase:"propose"|"decide"):Submit=>{
+    const handle:Submit=async p=>{
+      if(!view.commands.includes(p.command)) throw Error("Invalid Task command: "+p.command);
+      if(phase==="propose"){
+        first=p.command;
+        proposal=[p.reason,first].filter(Boolean).join("\n");
+        if(critic){
+          advice=verdict(await ask("CTA","review",{...view,plan,proposal},view.frame,1));
+          dialogue.push({proposal,advice});
+          log({frame:view.frame,round:1,plan,proposal,advice});
+          if(advice!=="PASS") return {data:{phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
+        }
       }
-    }
-    if(action) throw Error("Already executed this step");
-    action=p.command;
-    const next=await execute(action);
-    return {data:{...next,executed:true,phase:next.done?"done":"propose",plan},frame:next.frame};
+      if(action) throw Error("Already executed this step");
+      action=p.command;
+      const next=await execute(action);
+      return {data:{...next,executed:true,phase:next.done?"done":"propose",plan},frame:next.frame};
+    };
+    handle.updatePlan=(next,reason)=>{
+      if(next===plan) return;
+      log({frame:view.frame,phase,previousPlan:plan,globalPlan:next,reason});
+      plan=next;
+    };
+    return handle;
   };
   await ask("TASK","propose",{...view,plan},view.frame,critic?2:0,submit("propose"));
   if(advice!=="PASS") await ask("TASK","decide",{...view,plan,proposal,advice},view.frame,0,submit("decide"));
   if(!action) throw Error("Missing execution");
   return {proposal,dialogue,action,plan,correctionCandidate:action!==first};
+}
+
+// The runtime owns this file outside the writable, inherited agent workspace.
+export function episodeRecorder(dir:string) {
+  return (e:object) => {
+    if("globalPlan" in e && typeof e.globalPlan==="string") {
+      const path=dir+"/TASK/PLAN.md";
+      writeFileSync(path+".tmp",e.globalPlan);
+      renameSync(path+".tmp",path);
+    }
+    appendFileSync(dir + "/events.jsonl",JSON.stringify(e)+"\n");
+  };
 }

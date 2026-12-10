@@ -8,7 +8,7 @@ assert.deepEqual([...actionNames],["alfworld_action"]);
 assert.equal(tools.length,1);
 const t=tools[0];
 for(const command of commands) {
-  const result=await t.execute("call",{command},undefined,undefined,{} as any);
+  const result=await t.execute("call",{command,reason:"visible"},undefined,undefined,{} as any);
   assert(result.terminate);
 }
 assert.deepEqual(proposals.map(p=>p.command),commands);
@@ -34,7 +34,7 @@ actionPayload(regular,history[0].commands,false);
 assert.deepEqual(earlier.tools,regular.tools);
 assert.equal(regular.tools.length,2);
 assert.throws(()=>actionPayload(regular,[],false),/No legal environment action/);
-await t.execute("retry",{command:"open fridge 1"},undefined,undefined,{} as any);
+await t.execute("retry",{command:"open fridge 1",reason:"closed"},undefined,undefined,{} as any);
 assert.equal(proposals.at(-1)?.command,"open fridge 1");
 assert.equal(body.parallel_tool_calls,false);
 assert.equal(body.tool_choice,"required");
@@ -50,3 +50,15 @@ await choose({
   }
 },history[0],"find mug");
 console.log("PASS native command options, invalid command feedback, execution failure and action-only mode");
+
+assert((t.parameters as any).required.includes("reason"));
+assert(!("updatedPlan" in (t.parameters as any).properties));
+for(const reason of [undefined,"","   "]) {
+  await assert.rejects(t.execute("blank",{command:"help",reason},undefined,undefined,{} as any),/nonblank/);
+}
+const {renderPlan,updatePlanTool}=await import("./actions.ts");
+const draft={subgoals:["[x] Found mug","Deliver mug"],currentFocus:"Deliver",observedConstraints:[]};
+const rendered=renderPlan("Find mug",draft);
+assert(rendered.includes("## Goal\n\nFind mug") && rendered.includes("- [x] Found mug") && rendered.includes("- [ ] Deliver mug"));
+const update=updatePlanTool(()=>"Find mug",()=>assert.fail("invalid update"));
+await assert.rejects(update.execute("blank",{plan:draft,reason:" "},undefined,undefined,{} as any),/nonblank/);
