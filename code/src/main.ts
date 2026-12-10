@@ -141,7 +141,7 @@ async function episode(index:number) {
     record(summary);
     if (process.env.EMBODY_CONFIG && !test) {
       // Commit only after reflection, both snapshots and the environment result.
-      const state = "runs/"+cfg.name+"/state.json";
+      const state = process.env.EMBODY_PROGRESS_FILE ?? "runs/"+cfg.name+"/state.json";
       const checkpointHash = learn ? createHash("sha256").update(readFileSync(dir+"/updated.json")).digest("hex") : null;
       const progress = {next:index+1, attempt:dir.split("/").at(-1), game:summary.game, checkpointHash};
       writeFileSync(state+".tmp",JSON.stringify(progress),{flush:true});

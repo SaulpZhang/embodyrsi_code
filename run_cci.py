@@ -114,11 +114,14 @@ def prepare(out, source, mode, split, frozen, legacy, dry):
     check(not frozen or mode=='fixed' or (runner/'seed.json').exists(),'Missing frozen seed')
     hashes={str(p.relative_to(out)):digest(p) for p in runner.rglob('*') if p.is_file()}
     hashes['tasks.json']=digest(out/'tasks.json')
+    if split == 'train' and not legacy:
+        hashes['valid_unseen/tasks.json'] = digest(out/'valid_unseen/tasks.json')
+        save(out/'valid_unseen/state.json', {'next': 0})
     save(out/'state.json',state)
     save(out/'config.json',dict(settings=cfg,hashes=hashes,swan_id=sid,legacy=legacy,numbered_retries=not legacy))
 
-def cursor(out, cfg, tasks):
-    state=read(out/'state.json')
+def cursor(out, cfg, tasks, *, progress=None):
+    state=read((progress or out)/'state.json')
     i=state['next']
     check(type(i)==int and 0<=i<=len(tasks),'Invalid cursor')
     mode=cfg['MODE']
@@ -175,6 +178,18 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         check(digest(out/rel)==sha,'Snapshot changed: '+rel)
     tasks=read(out/'tasks.json')
     i,group,seed=cursor(out,cfg,tasks)
+    unseen = None
+    pending = i < len(tasks)
+    if 'valid_unseen/tasks.json' in meta['hashes']:
+        check(cfg['SPLIT'] == 'train', 'Unexpected post-training evaluation')
+        check((Path(os.environ['ALFWORLD_DATA'])/'json_2.1.1/valid_unseen').is_dir(), 'Missing valid_unseen')
+        unseen_tasks = read(out/'valid_unseen/tasks.json')
+        unseen_cfg = dict(cfg, SPLIT='valid_unseen', FROZEN_EVAL='true')
+        next_test, _, _ = cursor(out, unseen_cfg, unseen_tasks, progress=out/'valid_unseen')
+        check(not next_test or i == len(tasks), 'Evaluation started before training completed')
+        unseen = (unseen_cfg, unseen_tasks, next_test)
+        print('valid_unseen next index', next_test, 'of', len(unseen_tasks), 'frozen=true', flush=True)
+        pending = pending or next_test < len(unseen_tasks)
     if context_fix:
         # Permit only known snapshots. Never modify the archived runner or harness.
         versions = {
@@ -226,7 +241,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         check(key.is_file() and key.stat().st_size,'Missing SwanLab key')
         if cloud.exists(): check(read(cloud)['id']==meta['swan_id'],'SwanLab Run ID changed')
         elif i: raise SystemExit('Missing previous cloud.json')
-    if resume and meta.get('numbered_retries') and i < len(tasks):
+    if resume and meta.get('numbered_retries') and pending:
         count = int(suffix[1]) + 1 if suffix else 1
         target = out.with_name(f'{original}_retry_{count}')
         check(not os.path.lexists(target), 'Retry directory already exists: ' + str(target))
@@ -262,48 +277,66 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         (tmp/'runs').symlink_to(out.parent)
         shutil.copyfile(ROOT/'.env',tmp/'.env')
         for k in ('HOST_UID','HOST_GID','EMBODY_ATTEMPT','EMBODY_UNSEEN_MANIFEST'): os.environ.pop(k,None)
-        os.environ.update(HOME=temp,TMPDIR=temp,EMBODY_EVAL_MANIFEST=str(out/'tasks.json'),
+        os.environ.update(HOME=temp,TMPDIR=temp,
             EMBODY_CONFIG=str(tmp/'settings.json'),EMBODY_SWAN_KEY=str(key),EMBODY_SWAN_ID=meta['swan_id'])
-        if i<len(tasks):
+        if pending:
             slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE']=='full' else ['TASK'])
         def note(text):
             print(text,flush=True)
             with (out/'status.log').open('a') as log: print(text,file=log)
-        failures = []
-        while i<len(tasks):
-            pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
-            before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
-            save(tmp/'settings.json',dict(cfg,START=str(i)))
-            log = episode_log(out, i)
-            note(f'[{i+1}/{len(tasks)}] START {i} {log.name}')
-            with log.open('xb') as stream:
-                rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
-                    'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
-                    pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
-            position = read(out/'state.json')['next']
-            if rc or position != i+1:
-                failed = thor_failure(rc, log, set(group.glob(pattern)) - before,
-                                      cfg['FROZEN_EVAL']=='true', position==i)
-                if failed is not None:
-                    failures.append(log.name)
-                    if len(failures) == 1:
-                        note(f'RETRY {i} THOR observation lost, see {log.name}')
-                        continue
-                    commit_thor_failure(out, failed, i, tasks[i]['game'], failures)
-                    note(f'FAILED {i} THOR retry exhausted, see {log.name}')
-                    failures = []
-                    i += 1
-                    continue
-                note(f'STOP {i} exit={rc} see {log.name}')
-                raise SystemExit(rc if rc>0 else 1)
+        def run_split(settings, tasks, i, progress):
+            cfg = dict(settings, EXPERIMENT=out.name)
+            phase = cfg['SPLIT']
+            os.environ['EMBODY_EVAL_MANIFEST'] = str(progress/'tasks.json')
+            os.environ['EMBODY_PROGRESS_FILE'] = str(progress/'state.json')
+            note(f'[{phase}] next={i}/{len(tasks)} frozen={cfg["FROZEN_EVAL"]}')
             failures = []
-            note(f'END {i}')
-            i+=1
+            while i<len(tasks):
+                pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
+                before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
+                save(tmp/'settings.json',dict(cfg,START=str(i)))
+                log = episode_log(progress, i)
+                note(f'[{phase}] [{i+1}/{len(tasks)}] START {i} {log.name}')
+                with log.open('xb') as stream:
+                    rc=subprocess.call(['xvfb-run','-n',str(display),'-s','-screen 0 1024x768x24 +extension GLX',
+                        'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
+                        pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
+                position = read(progress/'state.json')['next']
+                if rc or position != i+1:
+                    failed = thor_failure(rc, log, set(group.glob(pattern)) - before,
+                                          cfg['FROZEN_EVAL']=='true', position==i)
+                    if failed is not None:
+                        failures.append(log.name)
+                        if len(failures) == 1:
+                            note(f'[{phase}] RETRY {i} THOR observation lost, see {log.name}')
+                            continue
+                        commit_thor_failure(progress, failed, i, tasks[i]['game'], failures)
+                        note(f'[{phase}] FAILED {i} THOR retry exhausted, see {log.name}')
+                        failures = []
+                        i += 1
+                        continue
+                    note(f'[{phase}] STOP {i} exit={rc} see {log.name}')
+                    raise SystemExit(rc if rc>0 else 1)
+                failures = []
+                note(f'[{phase}] END {i}')
+                i+=1
+            note(f'[{phase}] COMPLETE tasks={i}')
+
+        if i < len(tasks):
+            run_split(cfg, tasks, i, out)
+        if unseen:
+            # Reconstruct the last committed training harness, including after a crash.
+            end, _, final_seed = cursor(out, cfg, tasks)
+            check(end == len(tasks), 'Incomplete training cursor')
+            if cfg['MODE'] != 'fixed':
+                check(final_seed.is_file(), 'Missing final training harness')
+                save(checkpoint, final_seed.read_bytes())
+            run_split(*unseen, out/'valid_unseen')
         # Also repair a final upload interrupted after the last task commit.
         if cfg['SWANLAB_MODE'] in ('online','local'):
             subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
                 cfg['SWANLAB_PROJECT'] or 'embodyrsi',cfg['SWANLAB_MODE']],cwd=tmp,check=True)
-        note(f'FINISHED tasks={i}')
+        note(f'FINISHED tasks={len(tasks)}' + (f' valid_unseen={len(unseen_tasks)}' if unseen else ''))
 
 def main():
     os.umask(0o077)

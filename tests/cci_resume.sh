@@ -25,6 +25,11 @@ import assert from "node:assert/strict";
 export async function mind(role,cfg,h,dir,history,learn) {
   console.log("slot",process.env.EMBODY_UID_BASE,process.env.DISPLAY);
   if(learn && cfg.start) assert.equal(Buffer.from(h.files["memory.md"],"base64").toString(),role+(cfg.start-1));
+  if(cfg.split==="valid_unseen") {
+    assert(!learn && cfg.frozenEval);
+    assert.equal(Buffer.from(h.files["memory.md"],"base64").toString(),role+"2");
+    if(cfg.start===1 && process.env.INJECT_TEST) throw Error("Simulate interrupted evaluation");
+  }
   materialize(box(role),h,role);
   const tools=nativeTools(role);
   async function write(){
@@ -61,7 +66,7 @@ if INJECT=1 ./resume.sh "${dir#runs/}" > retry-first.log 2>&1; then exit 4; fi
 original="$dir"
 dir="${original}_retry_1"
 test -f "$dir/episode-1_retry_1.log"
-./resume.sh "${dir#runs/}" > retry.log 2>&1 & retry=$!
+INJECT_TEST=1 ./resume.sh "${dir#runs/}" > retry.log 2>&1 & retry=$!
 dir="${original}_retry_2"
 for _ in {1..100}; do
   [[ -d $dir ]] && break
@@ -70,10 +75,20 @@ done
 test -d "$dir"
 if ./resume.sh "${dir#runs/}" --dry-run > dup.log 2>&1; then exit 3; fi
 grep 'already has' dup.log
-wait "$retry"
+if wait "$retry"; then exit 5; fi
+grep -q "Simulate interrupted evaluation" "$dir/valid_unseen/episode-1.log"
+test "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["next"])' "$dir/valid_unseen/state.json")" = 1
+before=$(sha256sum "$dir/full/harness.json" | cut -d" " -f1)
+./resume.sh "${dir#runs/}"
+dir="${original}_retry_3"
+test "$before" = "$(sha256sum "$dir/full/harness.json" | cut -d" " -f1)"
+test -f "$dir/valid_unseen/episode-1_retry_1.log"
+test "$(find "$dir/full" -name 'run-full-valid_unseen-*' | wc -l)" = 4
+test "$(find "$dir/full" -path '*valid_unseen*/updated.json' | wc -l)" = 0
+grep -q 'FINISHED tasks=3 valid_unseen=3' "$dir/status.log"
 test -f "$dir/episode-1_retry_2.log"
-test "$(find "$dir/full" -name attempt.json|wc -l)" = 5
-test "$(find "$dir" -name 'episode-1*.log'|wc -l)" = 3
+test "$(find "$dir/full" -path "*/run-full-train-*/attempt.json"|wc -l)" = 5
+test "$(find "$dir" -maxdepth 1 -name 'episode-1*.log'|wc -l)" = 3
 grep '"maxSteps":50' "$dir"/full/run-full-train-2-*/events.jsonl
 ./resume.sh "${dir#runs/}" --dry-run
 grep 'slot' runs/*/episode-0.log

@@ -18,6 +18,7 @@ Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json]
   fixed     TASK baseline without a checkpoint
 A file can be harness.json or a training episode's updated.json.
 All $split tasks, separate runs/MODE_UTC-TIMESTAMP output.
+Train automatically runs frozen valid_unseen in the same experiment after the last task.
 On train, full and evolving update their own harness after each episode.
 Omit the checkpoint for fresh training. A supplied checkpoint seeds a new run
 from task 0. fixed and solo stay frozen, as do valid_seen and valid_unseen.
@@ -88,17 +89,25 @@ if source:
                   any(k in item for k in ("memory", "tools", "skill"))):
             raise SystemExit(f'Invalid {role} checkpoint')
     (tmp/'harness.json').write_bytes(raw)
-root = Path(os.environ['ALFWORLD_DATA'])/'json_2.1.1'/split
-paths = sorted(root.glob('*/*/traj_data.json'))
-if not paths:
-    raise SystemExit(f'No {split} tasks found')
-random.Random(42).shuffle(paths)
-tasks = [dict(index=i, path=str(p.relative_to(root)), game=json.loads(p.read_text())['task_id'])
-         for i,p in enumerate(paths)]
-if len({t['game'] for t in tasks}) != len(tasks):
-    raise SystemExit('Duplicate task IDs')
-(tmp/'tasks.json').write_text(json.dumps(tasks, indent=2))
-print(len(tasks))
+def manifest(split, folder):
+    root = Path(os.environ['ALFWORLD_DATA'])/'json_2.1.1'/split
+    paths = sorted(root.glob('*/*/traj_data.json'))
+    if not paths:
+        raise SystemExit(f'No {split} tasks found')
+    random.Random(42).shuffle(paths)
+    tasks = [dict(index=i, path=str(p.relative_to(root)), game=json.loads(p.read_text())['task_id'])
+             for i,p in enumerate(paths)]
+    if len({t['game'] for t in tasks}) != len(tasks):
+        raise SystemExit('Duplicate task IDs')
+    (folder/'tasks.json').write_text(json.dumps(tasks, indent=2))
+    return len(tasks)
+
+count = manifest(split, tmp)
+if split == 'train':
+    unseen = tmp/'valid_unseen'
+    unseen.mkdir()
+    count = f'{count} valid_unseen_tasks={manifest("valid_unseen", unseen)}'
+print(count)
 PY
 )
 unset EMBODY_UNSEEN_MANIFEST
@@ -117,6 +126,9 @@ echo "output=$out"
 if (( dry )); then exit 0; fi
 mkdir "$out/$group"
 cp "$tmp/tasks.json" "$out/"
+if [[ $split == train ]]; then
+  cp -R "$tmp/valid_unseen" "$out/"
+fi
 if [[ -n $src ]]; then
   cp "$tmp/harness.json" "$out/$group/harness.json"
   if [[ $frozen == false ]]; then

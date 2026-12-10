@@ -51,20 +51,16 @@ def publish(root,mode,project):
         current=base/"current"
         previous=current.resolve() if current.is_symlink() else None
         (stage/"episodes.jsonl").write_text("".join(json.dumps(p)+"\n" for p in data))
-        for phase in ("train","valid","test"):
-            subset=[p for p in data if p["phase"]==phase]
-            if not subset: continue
-            split=subset[0]["split"]
-            swanlab.init(project=project,mode="local",experiment_name=f"{root.name}-{mode}-{phase}-{split}",
-                         logdir=str(stage/"swanlog"),settings=swanlab.Settings(
-                            probe=dict(hardware=False,runtime=False,requirements=False,git=False,conda=False,monitor=False),
-                            terminal=dict(proxy_type="none")),config={"mode":mode,"phase":phase,"source_split":split,
-                         "proxy_test":phase=="test","denominator":"all started attempts"})
-            try:
-                for item in subset:
-                    log_point(swanlab,item)
-            finally:
-                swanlab.finish()
+        swanlab.init(project=project,mode="local",experiment_name=os.environ.get("EMBODY_SWAN_ID") or root.name,
+                     logdir=str(stage/"swanlog"),settings=swanlab.Settings(
+                        probe=dict(hardware=False,runtime=False,requirements=False,git=False,conda=False,monitor=False),
+                        terminal=dict(proxy_type="none")),config={"mode":mode,"valid":"valid_seen",
+                        "test":"valid_unseen (proxy)","denominator":"all started attempts"})
+        try:
+            for item in data:
+                log_point(swanlab,item)
+        finally:
+            swanlab.finish()
         link=base/("link-"+stage.name)
         link.symlink_to(stage.name)
         link.replace(current)

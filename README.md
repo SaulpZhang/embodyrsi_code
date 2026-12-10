@@ -66,7 +66,7 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 
 metrics 可从已有轨迹重建，第四个参数可指定项目名。dashboard 只绑定服务器回环地址 5092。通过 SSH 本地端口转发查看。若已打开的看板仍显示旧快照，可重启 dashboard。当前明细位于 runs/<实验名>/metrics/<模式>/current/episodes.jsonl。每次发布替换派生快照，原始事件文件保留。
 
-train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见场景代理评估，并非官方测试集。SPLIT 仍用原始名称。只记录实际执行的划分，批处理仍只跑训练。各实验、模式、划分独立，按启动顺序统计。每次启动都计入分母，包括成功、失败、超步数、中断、异常退出和重试。仅将环境确认 won=true 的任务计入分子。未启动的排队任务不计。比较多个训练检查点时请使用独立实验目录。
+train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见场景代理评估，并非官方测试集。SPLIT 仍用原始名称。只记录实际执行的划分。CCI 的 eval_train.sh 在训练完成后自动评测 valid_unseen。各实验、模式、划分独立，按启动顺序统计。每次启动都计入分母，包括成功、失败、超步数、中断、异常退出和重试。仅将环境确认 won=true 的任务计入分子。未启动的排队任务不计。比较多个训练检查点时请使用独立实验目录。
 
 每组只有 successes（累计成功任务数）和 success_rate（累计成功任务数除以已启动任务次数，范围 0 到 1）。横轴 step 是该组累计启动的任务次数，从 1 开始。train、valid、test 各自计数。原始轨迹留在本地。命令中的 EXPERIMENT_NAME 请换成实际实验目录名。
 
@@ -112,6 +112,10 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 ./resume.sh <runs下的目录名> --dry-run
 ./resume.sh <runs下的目录名>
 ```
+
+新建的 ./eval_train.sh 实验在全部训练任务提交后自动跑一次完整 valid_unseen，沿用原模式、同一实验目录和同一个 SwanLab run。full 和 evolving 使用训练最后提交的 Harness，fixed 使用初始配置，solo 使用指定的训练检查点。评测阶段冻结演进。train 和 test 的 successes、success_rate 分别按各自启动的任务次数计数。./eval_seen.sh 和 ./eval_unseen.sh 仍可单独启动。
+
+训练进度保存在 state.json，评测清单、进度和日志保存在 valid_unseen/ 下。两个阶段的轨迹按 split 区分。任一阶段中断都使用 ./resume.sh <当前目录名> 恢复，评测中断时直接从未提交的评测任务继续。旧快照按其原始流程恢复。
 
 新实验统一命名为 `runs/<模式>_<UTC时间戳>`，例如 `full_20261210T113342Z`。CCI 数据集划分记录在 `config.json` 的 `settings.SPLIT`。同模式并发启动遇到同秒占用时等待下一秒。
 

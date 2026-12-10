@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(set(p["metrics"])=={"successes","success_rate"} for p in rows)
         assert {phase:[(p["step"],p["metrics"]["successes"]) for p in rows if p["phase"]==phase]
                 for phase in ("train","valid","test")}=={"train":[(1,1),(2,1),(3,2),(4,2),(5,2)],"valid":[(1,0)],"test":[(1,1)]}
-        assert len(list((folder/"swanlog").glob("run-*")))==3
+        assert len(list((folder/"swanlog").glob("run-*")))==1
     print("PASS local SwanLab, split separation, retries counted individually, interrupted episode, solo isolation, rebuild")
 
     import re, swanlab
@@ -58,14 +58,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sdk.log.call_count==7
     push()
     assert sdk.log.call_count==7
+    add("valid_unseen",1,"second test",False)
+    push()
+    assert sdk.log.call_count==8 and sdk.log.call_args.kwargs["step"]==2
+    assert sdk.log.call_args.args[0]=={"test/successes":1,"test/success_rate":0.5}
     add("train",4,"new",True)
     push()
-    assert sdk.log.call_count==8 and ids[0]==ids[1]
+    assert sdk.log.call_count==9 and len(set(ids))==1
     assert sdk.log.call_args.kwargs["step"]==6
     assert sdk.log.call_args.args[0]["train/success_rate"]==0.5
     assert sdk.log.call_args.args[0]["train/successes"]==3
     calls=sdk.log.call_args_list
-    for phase,steps in {"train":[1,2,3,4,5,6],"valid":[1],"test":[1]}.items():
+    for phase,steps in {"train":[1,2,3,4,5,6],"valid":[1],"test":[1,2]}.items():
         group=[c for c in calls if phase+"/successes" in c.args[0]]
         assert [c.kwargs["step"] for c in group]==steps
         assert all(set(c.args[0])=={phase+"/successes",phase+"/success_rate"} for c in group)
