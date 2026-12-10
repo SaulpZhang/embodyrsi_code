@@ -1,8 +1,9 @@
+from contextlib import chdir
 import json, tempfile, os
 from pathlib import Path
 from metrics import publish,points
-with tempfile.TemporaryDirectory() as tmp:
-    root=Path(tmp)/"fixture"
+with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+    root=Path(tmp)/"train_full_20261210T131958Z"
     def add(split,index,game,won,mode="full"):
         d=root/"full"/f"run-{mode}-{split}-{index}"
         d.mkdir(parents=True)
@@ -27,8 +28,12 @@ with tempfile.TemporaryDirectory() as tmp:
     add("valid_unseen",0,"a",True)
     add("valid_seen",1,"solo",True,"solo")
     assert len(list(points(root,"solo")))==1
+    import swanlab
+    from unittest.mock import patch
     for i in range(2):
-        publish(root,"full","EmbodyRSI")
+        with patch.dict(os.environ, EMBODY_SWAN_ID="stable_id"), patch.object(swanlab,"init",wraps=swanlab.init) as init:
+            publish(root,"full","EmbodyRSI")
+            assert init.call_args.kwargs["experiment_name"]==root.name
         folder=root/"metrics/full/current"
         rows=[json.loads(x) for x in (folder/"episodes.jsonl").read_text().splitlines()]
         assert {k:[p["metrics"]["success_rate"] for p in rows if p["phase"]==k] for k in ["train","valid","test"]}=={"train":[1,0.5,2/3,0.5,0.4],"valid":[0],"test":[1]}
@@ -38,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(list((folder/"swanlog").glob("run-*")))==1
     print("PASS local SwanLab, split separation, retries counted individually, interrupted episode, solo isolation, rebuild")
 
-    import re, swanlab
+    import re
     from cloud import sync
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -47,10 +52,10 @@ with tempfile.TemporaryDirectory() as tmp:
     ids=[]
     def init(**kw):
         assert kw["project"]=="embodyrsi" and kw["resume"]=="allow"
-        assert kw["id"]==kw["experiment_name"] and re.fullmatch(r"[0-9]{14}_full",kw["id"])
+        assert kw["experiment_name"]==root.name and re.fullmatch(r"[0-9]{14}_full",kw["id"])
         assert swanlab.Settings(run={"id":kw["id"],"resume":"allow"}).run.id==kw["id"]
         ids.append(kw["id"])
-        return SimpleNamespace(id=kw["id"])
+        return SimpleNamespace(id=kw["id"],name=kw["experiment_name"])
     sdk.init.side_effect=init
     def push(): sync(root,"full","embodyrsi",sdk=sdk)
     sync(root,"full","embodyrsi",prepare=True)
@@ -58,6 +63,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sdk.log.call_count==7
     push()
     assert sdk.log.call_count==7
+    assert len(ids)==1
+    original=root
+    for retry in (1,2):
+        root=root.rename(original.with_name(f"{original.name}_retry_{retry}"))
+        push()
+        state=json.loads((root/"metrics/full/cloud.json").read_text())
+        assert state["display_name"]==root.name and state["id"]==ids[0]
+        assert sdk.log.call_count==7 and len(ids)==retry+1
     add("valid_unseen",1,"second test",False)
     push()
     assert sdk.log.call_count==8 and sdk.log.call_args.kwargs["step"]==2

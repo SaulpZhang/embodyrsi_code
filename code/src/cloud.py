@@ -21,21 +21,27 @@ def sync(root,mode,project,prepare=False,sdk=None):
             store(path,state)
         state=json.loads(path.read_text())
         if state["project"]!=project: raise ValueError("Use a fresh experiment directory for a different SwanLab project")
-        print("SwanLab run",state["id"])
+        print("SwanLab run",root.name,"id",state["id"])
         if prepare: return
         rows=[r for r in points(root,mode) if r["step"]>state["sent"].get(r["phase"],0)]
-        if not rows: return
+        # A resumed CCI run can move to a new _retry_N directory without
+        # having new points yet. Keep its original identity and step cursors.
+        if not rows and (not state["sent"] or state.get("requested_name")==root.name): return
         if sdk is None:
             import swanlab as sdk
             if not sdk.login(api_key=Path(os.environ.get("EMBODY_SWAN_KEY","/run/secrets/swanlab")).read_text().strip(),save=False):
                 raise RuntimeError("SwanLab login failed")
         settings=sdk.Settings(probe=dict(hardware=False,runtime=False,requirements=False,git=False,
                           conda=False,monitor=False),terminal=dict(proxy_type="none"))
-        run=sdk.init(project=project,id=state["id"],experiment_name=state["id"],resume="allow",
+        run=sdk.init(project=project,id=state["id"],experiment_name=root.name,resume="allow",
                      mode="online",public=False,on_online_error="raise",settings=settings,
                      logdir=str(base/"online"),config={"mode":mode,"valid":"valid_seen","test":"valid_unseen (proxy)"})
         try:
             if run.id!=state["id"]: raise RuntimeError("Unexpected SwanLab run ID")
+            state["requested_name"]=root.name
+            state["display_name"]=run.name
+            if run.name!=root.name:
+                print(f"SwanLab kept display name {run.name!r}, requested {root.name!r}. Run ID unchanged.")
             for r in rows:
                 phase=r["phase"]
                 step=r["step"]

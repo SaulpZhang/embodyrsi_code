@@ -51,7 +51,7 @@ def publish(root,mode,project):
         current=base/"current"
         previous=current.resolve() if current.is_symlink() else None
         (stage/"episodes.jsonl").write_text("".join(json.dumps(p)+"\n" for p in data))
-        swanlab.init(project=project,mode="local",experiment_name=os.environ.get("EMBODY_SWAN_ID") or root.name,
+        swanlab.init(project=project,mode="local",experiment_name=root.name,
                      logdir=str(stage/"swanlog"),settings=swanlab.Settings(
                         probe=dict(hardware=False,runtime=False,requirements=False,git=False,conda=False,monitor=False),
                         terminal=dict(proxy_type="none")),config={"mode":mode,"valid":"valid_seen",
