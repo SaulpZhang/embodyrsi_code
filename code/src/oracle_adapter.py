@@ -211,60 +211,6 @@ def _execute(controller, action):
     return feedback, error or feedback or "No controller feedback"
 
 
-def _labels(names):
-    # ALFWorld parse_objects removes every "a ", including the end of
-    # "sofa 1" and "spatula 1". Only repair names already known to Oracle.
-    names = list(names)
-    return {**{n.replace("a ", ""): n for n in names}, **{n: n for n in names}}
-
-
 def admissible(controller):
-    """Validate the native heuristic candidates against the current THOR state."""
-    meta = controller.env.last_event.metadata
-    objects = {x["objectId"]: x for x in meta["objects"]}
-    inventory = {x["objectId"] for x in meta["inventoryObjects"]}
-    controller.inventory = [v["num_id"] for k, v in controller.objects.items() if k in inventory]
-    locations = _labels(r["num_id"] for r in controller.receptacles.values())
-    visible = _labels(controller.visible_objects)
-    current = controller.curr_recep
-    receptacle = controller.get_object(current, controller.receptacles)
-    container = objects.get(receptacle["object_id"], {}) if receptacle else {}
-    closed = container.get("openable") and not container.get("isOpen")
-    if container.get("openable"):
-        receptacle["closed"] = closed
-    options = {}
-    for cmd in controller.get_admissible_commands():
-        verb, _, arg = cmd.partition(" ")
-        if verb == "go":
-            target = locations.get(arg.removeprefix("to "))
-            if not target or target == current:
-                continue
-            cmd = "go to " + target
-        elif verb in ("take", "use"):
-            target = visible.get(arg.partition(" from ")[0])
-            obj = controller.get_object(target, controller.objects) if target else None
-            state = objects.get(obj["object_id"], {}) if obj else {}
-            if verb == "take":
-                if closed or inventory or not state.get("pickupable"):
-                    continue
-                cmd = f"take {target} from {current}"
-            else:
-                if not state.get("toggleable") or (closed and not state.get("visible")):
-                    continue
-                cmd = "use " + target
-        elif verb in ("open", "close"):
-            if not container.get("openable") or (verb == "open") != closed:
-                continue
-        elif verb == "move" and closed:
-            continue
-        elif verb in ("heat", "cool", "clean"):
-            # Native macros check the current location and open the appliance themselves.
-            if arg.partition(" with ")[2] != current:
-                continue
-            if verb != "clean" and container.get("isOpen"):
-                continue
-        elif verb == "help":
-            continue  # OracleAgent maps this to PASS
-        if controller.parse_command(controller_command(cmd))["action"] != controller.Action.PASS:
-            options[cmd] = None
-    return list(options)
+    """Keep the snapshot runner interface and pass through Oracle's list unchanged."""
+    return controller.get_admissible_commands()

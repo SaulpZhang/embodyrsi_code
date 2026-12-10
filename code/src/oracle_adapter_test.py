@@ -87,27 +87,27 @@ class CommandTests(unittest.TestCase):
         from oracle_adapter import admissible
         return admissible(self.o)
 
-    def test_real_parser_aliases(self):
-        self.assertIn("go to sofa 1", self.options())
-        self.assertNotIn("go to sof1", self.options())
-        self.drawer["isOpen"] = True
-        self.o.visible_objects = ["spatula 1"]
-        self.o.frame_desc = "In the drawer 1, you see a spatula 1."
-        self.assertIn("take spatula 1 from drawer 1", self.options())
+    def test_native_list_is_returned_verbatim(self):
+        commands = ["help", "go to sof1", "close drawer 1", "help",
+                    "take nothing from drawer 1", "clean spatula 1 with sink 1"]
+        with patch.object(self.o, "get_admissible_commands", return_value=commands) as native:
+            self.assertIs(self.options(), commands)
+            native.assert_called_once_with()
 
-    def test_no_noops_or_invalid_targets(self):
-        self.assertNotIn("take nothing from drawer 1", self.options())
-        self.assertNotIn("help", self.options())
-        self.assertIn("open drawer 1", self.options())
-        self.assertNotIn("close drawer 1", self.options())
-        self.drawer["isOpen"] = True
-        self.assertNotIn("open drawer 1", self.options())
-        self.assertIn("close drawer 1", self.options())
-
-    def test_stale_frame_after_close(self):
-        self.o.visible_objects = ["spatula 1"]
-        self.o.frame_desc = "You see a spatula 1."
-        self.assertFalse(any(c.startswith("take ") for c in self.options()))
+    def test_train_16_toilet_placement(self):
+        o = self.o
+        o.intro = "You see a drawer 1, and a toilet 1."
+        o.curr_recep = "toilet 1"
+        o.inventory = ["candle 1"]
+        o.frame_desc = "On the toilet 1, you see a soapbar 1."
+        o.receptacles["toilet 1"] = dict(num_id="toilet 1", object_id="toilet 1")
+        o.env.last_event.metadata["objects"].append(
+            dict(objectId="toilet 1", openable=True, isOpen=False))
+        native = o.get_admissible_commands()
+        self.assertIn("move candle 1 to toilet 1", native)
+        self.assertEqual(self.options(), native)
+        self.assertEqual(controller_command("move candle 1 to toilet 1"),
+                         "put candle 1 in/on toilet 1")
 
     def test_look_uses_current_view(self):
         self.drawer["isOpen"] = True
@@ -140,20 +140,6 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result[1], "collision")
         self.assertEqual(o.curr_recep, "drawer 1")
         self.assertEqual(o.visible_objects, [])
-
-    def test_compound_target_and_inventory(self):
-        o = self.o
-        o.intro = "You see a sink 1, a sinkbasin 1, and a bathtub 1."
-        o.curr_recep = "sinkbasin 1"
-        o.receptacles = {n:dict(num_id=n, object_id=n, closed=None)
-                         for n in ("sink 1", "sinkbasin 1", "bathtub 1")}
-        o.inventory = ["spatula 1"]
-        o.env.last_event.metadata["inventoryObjects"] = [dict(objectId="spatula 1")]
-        self.assertEqual([c for c in self.options() if c.startswith("clean ")],
-                         ["clean spatula 1 with sinkbasin 1"])
-        o.env.last_event.metadata["inventoryObjects"] = []
-        self.assertFalse(any(c.startswith("move ") for c in self.options()))
-
 
 if __name__ == "__main__":
     unittest.main()

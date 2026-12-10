@@ -19,7 +19,7 @@
 
 ## 三维动作工具与超时
 
-Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 来自 ALFWorld OracleAgent.get_admissible_commands() 并经过校验。执行前按最新列表精确匹配，非法命令返回错误和当前选项，供模型重试，不消耗环境步数。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
+Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 直接使用 ALFWorld OracleAgent.get_admissible_commands() 的原始返回值。执行前按最新列表精确匹配，非法命令返回错误和当前选项，供模型重试，不消耗环境步数。控制器使用模拟器真值和场景探索建立位置映射，go to 直接定位。每条高层命令计一步，可包含多次物理交互。保留原始人工任务指令、THOR 第一视角 RGB、控制器反馈和环境目标判定。初始观测不发送控制器附带的模板目标。可选字段 reason 说明提议理由。CTA 没有动作工具。 Task 可在动作中附上 updatedPlan 完整替换全局计划。首次提议的更新立即对 CTA 可见，最终决策的更新传给下一步及反思。省略或空白时保留原计划。计划变更记录在 events.jsonl。
 
 Task 初始 user 消息包含任务、首帧与规划指令。set_plan 保存计划，不计环境步数。之后由 Pi 从 tool 结果继续推理。alfworld_action 执行一次动作后返回 executed=true、success、feedback、errorMessage、held、commands、plan、won、done 和对应 RGB。执行失败也计一步。Full 模式下 CTA 提出建议时先返回 executed=false 和 advice，不消耗环境步数。Task 再次调用后直接执行。新观测和图片放在同一条 tool 消息中，目标服务须支持多模态工具结果。训练反思与独立 CTA 审查仍有自己的提示。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
 
@@ -94,7 +94,7 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 模型看到和选择的仍是 OracleAgent 的原生候选命令。执行前，oracle_adapter.py 将 move <物体> to <容器> 转成解析器支持的 put <物体> in/on <容器>，保留两个实例编号。原生控制器有时会列出距离过远的灯具。use 只对已观察到且被选中的灯具尝试靠近，最多探查 12 个场景网格位置。放置仅在 THOR 返回 No valid positions 时尝试同一容器附近的合法站位（两个俯视角、四个朝向，每组至多三个位置），不替换物品或容器。失败时尝试恢复原站位并返回错误。自动站位属于高层控制器的一部分，一个高层动作仍计一步。所有成功判定均取自 THOR。对照实验应使用相同的适配版本。
 
-候选命令先由 OracleAgent 生成，再依据当前场景的已知实例名、容器开关状态和实际持有物进行校验。过滤会落到 PASS 的命令、空容器的虚假拾取、重复开关和目标不匹配的复合操作。heat 和 cool 由控制器自行打开设备，设备已打开时应先关闭。导航失败保留原位置及物品列表。look 和对当前位置的 examine 刷新当前视角的物体描述，关闭的容器不展示内部内容。heat、cool、clean 还需核对 THOR 记录的物品状态和持有物。合法候选仍可能因碰撞或放置空间不足失败。
+候选命令保留 OracleAgent 返回的顺序、名称和重复项，不按 THOR 状态增删。列表中的动作可能执行失败。放置命令仅在执行时由 move … to … 转换为 Oracle 解析器使用的 put … in/on …。导航失败保留原位置及物品列表。look 和对当前位置的 examine 刷新当前视角的物体描述，关闭的容器不展示内部内容。heat、cool、clean 还需核对 THOR 记录的物品状态和持有物。合法候选仍可能因碰撞或放置空间不足失败。
 
 在项目目录运行适配测试
 
