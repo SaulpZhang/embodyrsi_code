@@ -138,31 +138,51 @@ def cursor(out, cfg, tasks, *, progress=None):
             check(digest(seed)==state['checkpointHash'],'Committed checkpoint damaged')
     return i,group,seed
 
-def thor_failure(rc, log, fresh, frozen, pending):
-    # Require evidence of a live scene. Never skip startup, infrastructure,
-    # signal, model or checkpoint errors, or advance an evolving harness.
-    if rc != 1 or not frozen or not pending or len(fresh) != 1:
+def isolated_failure(rc, log, fresh, pending):
+    # Only a live scene may advance the cursor. Allow one restart before
+    # the first frame, but never skip startup, storage errors or signals.
+    if rc != 1 or not pending or len(fresh) != 1:
         return None
     attempt = next(iter(fresh))
-    if not (attempt/'0000.png').is_file() or not (attempt/'attempt.json').is_file():
+    if not (attempt/'attempt.json').is_file():
         return None
     with log.open('rb') as stream:
         stream.seek(max(0, log.stat().st_size - 65536))
         tail = stream.read()
-    if b'Error: THOR exited or timed out before observation' not in tail.splitlines():
-        return None
     if any(e in tail for e in (b'OSError:', b'PermissionError:', b'MemoryError:',
-                                b'No space left', b'KeyboardInterrupt', b'ENOSPC', b'Killed')):
+                                b'No space left', b'KeyboardInterrupt', b'ENOSPC', b'Killed',
+                                b'EACCES', b'EROFS', b'EDQUOT', b'ENOMEM')):
         return None
-    return attempt
+    live = (attempt/'0000.png').is_file()
+    if b'Error: THOR exited or timed out before observation' in tail.splitlines():
+        if not live:
+            return attempt, 'THOR startup failed'
+        return attempt, 'THOR observation lost'
+    if not live:
+        return None
+    marker = attempt/'decision-failure.json'
+    if marker.is_file():
+        failure = read(marker)
+        if failure.get('type') == 'decision_failed' and failure.get('index') == int(attempt.name.split('-')[3]):
+            return attempt, 'Agent decision failed'
+    return None
 
 
-def commit_thor_failure(out, attempt, i, game, logs):
-    check(read(out/'state.json')['next'] == i, 'Cursor changed during retry')
-    failure = dict(index=i, game=game, success=False, reason='THOR observation lost', logs=logs)
+def commit_failure(out, progress, cfg, tasks, attempt, i, logs, reason):
+    position, group, seed = cursor(out, cfg, tasks, progress=progress)
+    check(position == i, 'Cursor changed during retry')
+    failure = dict(index=i, game=tasks[i]['game'], success=False, reason=reason, logs=logs)
     save(attempt/'failure.json', failure)
-    save(out/'state.json', dict(next=i+1, attempt=attempt.name, game=game,
-                                checkpointHash=None, failure=failure))
+    checkpoint_hash = None
+    if cfg['FROZEN_EVAL']=='false':
+        # Keep the last committed harness byte-for-byte. Never promote a
+        # partially edited box or depend on the mutable rolling checkpoint.
+        previous = seed.read_bytes() if seed.exists() else b'{"TASK":{"files":{}},"CTA":{"files":{}}}'
+        save(attempt/'updated.json', previous)
+        save(group/'harness.json', previous)
+        checkpoint_hash = digest(attempt/'updated.json')
+    save(progress/'state.json', dict(next=i+1, attempt=attempt.name, game=tasks[i]['game'],
+                                     checkpointHash=checkpoint_hash, failure=failure))
 
 
 def episode_log(out, index):
@@ -182,8 +202,12 @@ def live_console(tmp, out, cfg, pending):
     control = tmp/'console.jsonl'
     project = cfg.get('SWANLAB_PROJECT') or 'embodyrsi'
     if pending and cfg['SWANLAB_MODE']=='online' and (tmp/'src/live.py').is_file():
-        subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
-                        project,'prepare'], cwd=tmp,check=True)
+        # Reserve the ID locally even when the optional SDK cannot start.
+        cloud = out/'metrics'/cfg['MODE']/'cloud.json'
+        if not cloud.exists():
+            cloud.parent.mkdir(parents=True,exist_ok=True)
+            save(cloud, dict(id=os.environ['EMBODY_SWAN_ID'],project=project,sent={}))
+        check(read(cloud)['project']==project,'SwanLab project changed')
         control.touch(mode=0o600)
         try:
             with (out/'swanlab-relay.log').open('ab') as log:
@@ -219,7 +243,7 @@ def live_console(tmp, out, cfg, pending):
                 print('SwanLab live relay failed. Local logs retained. See swanlab-relay.log',flush=True)
 
 
-def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, resume=False):
+def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, resume=False, resilience_fix=False):
     meta=read(out/'config.json')
     cfg=meta['settings']
     for rel,sha in meta['hashes'].items():
@@ -238,6 +262,23 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         unseen = (unseen_cfg, unseen_tasks, next_test)
         print('valid_unseen next index', next_test, 'of', len(unseen_tasks), 'frozen=true', flush=True)
         pending = pending or next_test < len(unseen_tasks)
+    if resilience_fix:
+        # Old experiments pin the launcher as well as the agent code. Only
+        # overlay the reviewed files in the temporary execution directory.
+        original = {
+            'agents.ts':'de8a24067f0dbdbaa9a5819e552567abae9373c71f449f015f5a6ef79ba0be6c',
+            'protocol.ts':'7a31a552728d3ccfca706ba3c56629d687754cbe53ca4a5c1a21c14e24aa0c37',
+            'main.ts':'37238a1e961af2b78ffba4327ed899eb9323fcc3b1c1d057bd206e4b29fe1812',
+        }
+        check(digest(out/'runner/run_cci.py') in {
+            '2d39343026b6f9fbe3c0f7fcf218dc75cba20b1fe2cba382cca5fbbc09e73914',
+            'd7d90fe4a4c0fc227f8321b50401589245d40411fb1a8de7c1112a906474b1fc'},
+            'Incompatible resilience runner')
+        for name, sha in original.items():
+            check(digest(out/'runner/code/src'/name)==sha, 'Incompatible resilience snapshot: '+name)
+        files = {name:digest(ROOT/'code/src'/name) for name in original}
+        patch = dict(runner=digest(Path(__file__)), files=files)
+        print('Resilience recovery override', patch, flush=True)
     if context_fix:
         # Permit only known snapshots. Never modify the archived runner or harness.
         versions = {
@@ -307,7 +348,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         tmp=Path(temp)
         shutil.copytree(out/'runner/code/src',tmp/'src')
         shutil.copytree(out/'runner/prompts',tmp/'prompts')
-        if context_fix:
+        if context_fix or resilience_fix:
             for path, sha in patch.get('prompts',{}).items():
                 shutil.copyfile(ROOT/path, tmp/path)
                 check(digest(tmp/path)==sha, 'Skill prompt changed during copy')
@@ -315,7 +356,8 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
                 target = tmp/'src'/name
                 shutil.copyfile(ROOT/'code/src'/name, target)
                 check(digest(target)==sha, 'Recovery patch changed during copy')
-            save(out/f'context-fix-{i}-{uuid.uuid4().hex[:8]}.json', dict(start=i, **patch))
+            kind = 'resilience' if resilience_fix else 'context'
+            save(out/f'{kind}-fix-{i}-{uuid.uuid4().hex[:8]}.json', dict(start=i, **patch))
         if thor_fix:
             target = tmp/'src/oracle_adapter.py'
             shutil.copyfile(ROOT/adapter, target)
@@ -352,9 +394,10 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             os.environ['EMBODY_PROGRESS_FILE'] = str(progress/'state.json')
             note(f'[{phase}] next={i}/{len(tasks)} frozen={cfg["FROZEN_EVAL"]}')
             failures = []
+            consecutive = 0
             while i<len(tasks):
                 pattern = f"run-{cfg['MODE']}-{cfg['SPLIT']}-{i}-*"
-                before = set(group.glob(pattern)) if cfg['FROZEN_EVAL']=='true' else set()
+                before = set(group.glob(pattern))
                 # Only rotate after the last attempt's log and status are complete.
                 if started:
                     send('commit')
@@ -372,22 +415,36 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
                         'node','--experimental-strip-types','src/main.ts','run'],cwd=tmp,
                         pass_fds=(slot.fileno(),guard.fileno()),stdout=stream,stderr=subprocess.STDOUT)
                 position = read(progress/'state.json')['next']
+                if position == i+1 and rc:
+                    # Progress was committed before a cleanup error. Validate it,
+                    # never execute this task again or ignore an explicit signal.
+                    cursor(out, cfg, tasks, progress=progress)
+                    if rc == 1:
+                        note(f'[{phase}] WARNING {i} post-commit exit, see {log.name}')
+                        rc = 0
                 if rc or position != i+1:
-                    failed = thor_failure(rc, log, set(group.glob(pattern)) - before,
-                                          cfg['FROZEN_EVAL']=='true', position==i)
+                    failed = isolated_failure(rc, log, set(group.glob(pattern)) - before, position==i)
                     if failed is not None:
+                        attempt, reason = failed
                         failures.append(log.name)
                         if len(failures) == 1:
-                            note(f'[{phase}] RETRY {i} THOR observation lost, see {log.name}')
+                            note(f'[{phase}] RETRY {i} {reason}, see {log.name}')
                             continue
-                        commit_thor_failure(progress, failed, i, tasks[i]['game'], failures)
-                        note(f'[{phase}] FAILED {i} THOR retry exhausted, see {log.name}')
-                        failures = []
-                        i += 1
-                        continue
+                        if reason == 'THOR startup failed':
+                            note(f'[{phase}] STOP {i} THOR failed before first observation, see {log.name}')
+                            raise SystemExit(rc)
+                        consecutive += 1
+                        if consecutive < 3:
+                            commit_failure(out, progress, cfg, tasks, attempt, i, failures, reason)
+                            note(f'[{phase}] FAILED {i} {reason}, retained checkpoint, see {log.name}')
+                            failures = []
+                            i += 1
+                            continue
+                        note(f'[{phase}] Repeated failures across 3 tasks; preserving current cursor')
                     note(f'[{phase}] STOP {i} exit={rc} see {log.name}')
                     raise SystemExit(rc if rc>0 else 1)
                 failures = []
+                consecutive = 0
                 note(f'[{phase}] END {i}')
                 i+=1
             note(f'[{phase}] COMPLETE tasks={i}')
@@ -406,8 +463,11 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             send('note',f'Completed {out.name}, finalizing metrics')
         # Also repair a final upload interrupted after the last task commit.
         if cfg['SWANLAB_MODE'] in ('online','local'):
-            subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
-                cfg['SWANLAB_PROJECT'] or 'embodyrsi',cfg['SWANLAB_MODE']],cwd=tmp,check=True)
+            try:
+                subprocess.run(['/opt/swan/bin/python','src/metrics.py',str(out),cfg['MODE'],
+                    cfg['SWANLAB_PROJECT'] or 'embodyrsi',cfg['SWANLAB_MODE']],cwd=tmp,check=True)
+            except (subprocess.CalledProcessError, OSError) as exc:
+                note(f'WARNING metrics sync pending: {exc}. Resume this run to retry upload.')
 
         note(f'FINISHED tasks={len(tasks)}' + (f' valid_unseen={len(unseen_tasks)}' if unseen else ''))
 
@@ -420,6 +480,8 @@ def main():
     parser.add_argument('--dry-run',action='store_true')
     parser.add_argument('--adopt-current',action='store_true',help='Use current code/config for a stopped legacy run')
     fixes=parser.add_mutually_exclusive_group()
+    fixes.add_argument('--resilience-fix', action='store_true',
+                       help='Use bounded decision retries with a compatible pre-fix snapshot')
     fixes.add_argument('--context-fix', action='store_true',
                        help='Resume compatible snapshots with context and THOR fixes')
     fixes.add_argument('--thor-fix', action='store_true',
@@ -432,7 +494,7 @@ def main():
     out=ROOT/'runs'/a.name
     check(out.is_dir() and not out.is_symlink(),'Unknown run')
     check((ROOT/'.env').is_file(),'Missing project .env')
-    if a.thor_fix or a.context_fix:
+    if a.thor_fix or a.context_fix or a.resilience_fix:
         check(a.action=='resume' and (out/'config.json').is_file() and not a.adopt_current,
               'Recovery override requires a saved run')
     guard=lock(out/'.run.lock')
@@ -442,8 +504,9 @@ def main():
         saved=out/'runner/run_cci.py'
         metadata = read(out/'config.json')
         check(digest(saved)==metadata['hashes']['runner/run_cci.py'],'Saved runner changed')
-        if a.thor_fix or a.context_fix:
-            return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix, skill_read=a.skill_read)
+        if a.thor_fix or a.context_fix or a.resilience_fix:
+            return run(out, a.dry_run, guard, thor_fix=a.thor_fix, context_fix=a.context_fix, skill_read=a.skill_read,
+                       resilience_fix=a.resilience_fix, resume=a.resilience_fix)
         if Path(__file__).resolve()!=saved.resolve():
             import runpy
             saved_run = runpy.run_path(str(saved))['run']

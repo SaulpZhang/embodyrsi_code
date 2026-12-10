@@ -2,7 +2,7 @@ import "./skill-names.test.ts";
 import "./actions.test.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
+import { DecisionError, episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
 import { toolsFor, restore, materialize } from "./harness.ts";
 import { config, mind } from "./agents.ts";
 
@@ -117,6 +117,7 @@ const requests:{model:string;thinking:boolean;capped:boolean}[]=[];
 let turns=0;
 let interaction=false;
 let forceLength=false;
+let truncateTurns=0;
 let forceEmpty=false;
 let repeatTool="";
 let direct=false;
@@ -143,6 +144,7 @@ const server=createServer(async (req,res)=>{
     res.write("data: "+JSON.stringify({model:body.model,choices:[{index:0,delta,finish_reason:"tool_calls"}]})+"\n\n");
     res.end("data: [DONE]\n\n");return;
   }
+  if(truncateTurns>0 && !summary) { truncateTurns--; forceLength=true; }
   if(forceLength || forceEmpty) {
     const finish_reason=forceLength?"length":"stop";
     forceLength=false;forceEmpty=false;
@@ -245,7 +247,7 @@ try {
   const ask:Ask=(role,phase,input,frame,hold,update)=>bots[role].ask(phase,input,undefined,Infinity,update);
   try {
     const executed:string[]=[];
-    let current=view;
+    let current:typeof view & {feedback?:string,previous?:string}=view;
     const flow={ask,critic:true,log:episodeRecorder(root+"/single"),execute:async(action:string)=>{
       executed.push(action);
       return current={...view,previous:action,feedback:"ARRIVED",goal_conditions_met:executed.length===1?1:0};
@@ -323,6 +325,35 @@ try {
   assert.deepEqual(new Set(requests.map(r=>r.model)),new Set(["modelA","modelB"]));
   assert(requests.every(r=>r.thinking===true && r.capped),JSON.stringify(requests.filter(r=>!r.capped||!r.thinking)));
   console.log("PASS both agents use 12288 cap, temperature 0.7, repetition penalty 1.05 with thinking enabled",requests.length);
+  const events:any[]=[];
+  const reviewer=await mind("CTA",cfg,restore(),root+"/exhaust",[view],false,budget,e=>events.push(e));
+  try {
+    turns=0;
+    truncateTurns=2;
+    assert.equal(await reviewer.ask("review",view,undefined,Infinity),"PASS");
+    assert.deepEqual(requests.slice(-3).map(r=>r.thinking),[true,true,false]);
+    const executed:string[]=[];
+    const flow={...script(["go to desk 1"]),log:(e:object)=>events.push(e),
+      execute:async(cmd:string)=>{executed.push(cmd);return view;}};
+    const task=flow.ask;
+    flow.ask=(role,phase,input,frame,hold,submit)=>role==="CTA"
+      ? reviewer.ask(phase,input,undefined,Infinity) : task(role,phase,input,frame,hold,submit);
+    truncateTurns=3;
+    const result=await choose(flow,view,"find");
+    assert.deepEqual(requests.slice(-3).map(r=>r.thinking),[true,true,false]);
+    assert.deepEqual(executed,["go to desk 1"]);
+    assert.deepEqual(result.dialogue,[]);
+    assert(events.some(e=>e.type==="review_fallback" && e.fallback==="original_proposal"));
+    assert.equal(await reviewer.ask("review",view,undefined,Infinity),"PASS");
+    assert.equal(requests.at(-1)?.thinking,true);
+    const fail=script(["initial plan"]);
+    const submitPlan=fail.ask;
+    fail.ask=async(role,...args)=>{if(role==="CTA") throw new DecisionError("truncated");return submitPlan(role,...args);};
+    assert.equal(await plan(fail,view),"initial plan");
+    const broken=script(["go to desk 1","PASS"]);
+    await assert.rejects(choose({...broken,execute:async()=>{throw Error("storage failed");}},view,"find"),/storage failed/);
+    console.log("PASS bounded retries, temporary thinking override, original action exactly once, protected execution errors");
+  } finally {await reviewer.dispose();}
 } finally {server.close();}
 
 import {mergeChunks} from "./completions.ts";

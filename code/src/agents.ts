@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
-import type {Submit} from "./protocol.ts";
+import {DecisionError, type Submit} from "./protocol.ts";
 import {updatePlanTool,planTool,inlineToolImages,actionNames,actionTools,actionPayload,type Proposal} from "./actions.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -176,7 +176,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   let remaining = 0;
   // Track identical requests within one prompt only. Distinct tools remain unlimited.
   const seen = new Set<string>();
-  let answerOnly=false;
+  let answerOnly=false, noThinking=false;
 
   session.agent.streamFn = (model,context,options)=>{
     if (budget.calls>=budget.limit || remaining<=0) throw Error("Inference budget exhausted");
@@ -211,7 +211,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     // Cap output including thinking. vLLM further limits it to free context.
     delete body.max_tokens;
     body.max_completion_tokens=cfg.sampling.maxOutput;
-    if (thinking!==undefined) body.chat_template_kwargs={enable_thinking:thinking};
+    if (noThinking || thinking!==undefined) body.chat_template_kwargs={enable_thinking:noThinking ? false : thinking};
     if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
     if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
     if(handler && !selecting) {
@@ -235,12 +235,20 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     while (session.isCompacting || awaitingRetry || session.agent.state.isStreaming) {
       await new Promise(resolve=>setTimeout(resolve,25));
     }
-    if (compressionError) throw Error(role+" "+compressionError);
+    if (compressionError) {
+      const message=compressionError;
+      compressionError="";
+      if(failure) throw failure;
+      log({role,phase,type:"compaction_failed",message});
+      // A tool may have already changed the world. Never replay its submission.
+      if(!pending) throw new DecisionError(role+" compaction failed: "+message);
+    }
   }
   return {
     dispose:()=>{flushTranscript();session.dispose();return trace.close();},
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,onSubmit?:Submit) {
       phase=stage;
+      noThinking=false;
       latestPlan=undefined;
       handler=onSubmit;
       failure=undefined;
@@ -254,7 +262,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
           !handler || selecting || (hasSkills && t.name==="read")
       ).map(t=>t.name));
       remaining=Math.min(Number.isFinite(budget.limit) ? 4 : Infinity,allowance,budget.limit-budget.calls);
-      if (remaining<1) throw Error("No budget for "+phase);
+      if (remaining<1) throw new DecisionError("No budget for "+phase);
       const start=budget.calls;
       const images=frame && (!handler || stage==="plan")?[image(frame)]:undefined;
       if(handler && stage!=="plan" && session.messages.at(-1)?.role==="toolResult"){
@@ -266,11 +274,17 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       await settle();
       if(failure) throw failure;
       // Pi may already have compacted the last assistant message. Use its recorded stop reason.
-      const last=session.messages.at(-1);
-      const empty=stage!=="reflect" && last?.role==="assistant" &&
-        last.stopReason==="stop" && !session.getLastAssistantText()?.trim();
-      if(!pending && (truncated || empty) && remaining>0 && budget.calls<budget.limit) {
-        log({role,phase,frame,type:truncated?"length_retry":"empty_response_retry"});
+      for(let retryIndex=1; !pending && retryIndex<=2 && remaining>0 && budget.calls<budget.limit; retryIndex++) {
+        const last=session.messages.at(-1);
+        const empty=stage!=="reflect" && last?.role==="assistant" &&
+          last.stopReason==="stop" && !session.getLastAssistantText()?.trim();
+        const failed=last?.role==="assistant" && last.stopReason==="error";
+        const missing=handler && last?.role==="assistant" && last.stopReason==="stop";
+        if(!truncated && !empty && !failed && !missing) break;
+        noThinking=retryIndex===2;
+        const type=truncated?"length_retry":empty?"empty_response_retry":failed?"model_error_retry":"missing_submission_retry";
+        log({role,phase,frame,type,retryIndex,thinking:noThinking?false:thinking});
+        console.warn(role,phase,type,retryIndex,noThinking?"thinking off":"normal");
         answerOnly=true;
         if(!selecting && !handler) session.setActiveToolsByName([]);
         const retry=handler && !selecting ? "Call set_plan with your plan." : selecting
@@ -286,9 +300,10 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
             {images,expandPromptTemplates:false});
         }
         await settle();
+        if(failure) throw failure;
       }
-      if(failure) throw failure;
-      if(truncated && !pending) throw Error(role+" "+phase+" truncated without a complete decision");
+      noThinking=false;
+      if(truncated && !pending) throw new DecisionError(role+" "+phase+" truncated without a complete decision");
       const proposal=pending as Proposal|undefined;
       if (handler && proposal) {
         const text=[proposal.reason,proposal.command].filter(Boolean).join("\n");
@@ -296,16 +311,16 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
         if(!selecting) console.log(role,phase,proposal.command);
         return text;
       }
-      if (handler || selecting) throw Error("No tool submission: "+(session.agent.state.errorMessage || phase));
+      if (handler || selecting) throw new DecisionError("No tool submission: "+(session.agent.state.errorMessage || phase));
       const msg=session.messages.at(-1);
       if (msg?.role!=="assistant" || ["error","aborted","toolUse"].includes(msg.stopReason))
-        throw Error(role+" "+phase+" failed: "+(msg?.role==="assistant"?msg.errorMessage:"no response"));
+        throw new DecisionError(role+" "+phase+" failed: "+(msg?.role==="assistant"?msg.errorMessage:"no response"));
       const text= session.getLastAssistantText()?.trim();
       if (!text && stage==="reflect") {
         log({role,phase,type:"empty_reflection",calls:budget.calls-start});
         return "";
       }
-      if (!text) throw Error(role+" empty response");
+      if (!text) throw new DecisionError(role+" empty response");
       log({role,phase,frame,text,calls:budget.calls-start});
       console.log(role,phase,text);
       return text;

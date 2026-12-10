@@ -2,7 +2,7 @@ import {normalizeSkillNames} from "./skill-names.ts";
 import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
 import { restore, materialize, goalProgress, type GoalProgress, type View } from "./harness.ts";
-import { episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
+import { DecisionError, episodeRecorder, plan, choose, type Ask } from "./protocol.ts";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -68,6 +68,11 @@ async function episode(index:number) {
 
   const child = spawn("python",["src/world.py",cfg.split,String(index),dir],
     {stdio:["pipe","pipe","inherit"],detached:true});
+  // A dead Unity process can close stdin between two observations. Let
+  // observe() detect EOF instead of terminating Node on an unhandled EPIPE.
+  child.stdin.on("error",error=>{
+    if((error as NodeJS.ErrnoException).code!=="EPIPE") throw error;
+  });
   const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
   const closed = new Promise(resolve => child.once("close",resolve));
   const kill = () => {
@@ -124,9 +129,18 @@ async function episode(index:number) {
       for(const role of ["TASK","CTA"] as const) {
         if(!agents[role]) continue;
         reserve--;
-        await ask(role,"reflect",{...goalProgress(state),previous,plan:globalPlan,won:state.won,
-          success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
-        updated[role]=snapshot(role);
+        try {
+          await ask(role,"reflect",{...goalProgress(state),previous,plan:globalPlan,won:state.won,
+            success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
+          updated[role]=snapshot(role);
+        } catch(error) {
+          if(!(error instanceof DecisionError) && !(error instanceof Error && error.message==="Workspace exceeds 64 MiB")) throw error;
+          // Discard partial edits for this role only. Preserve the verified environment outcome.
+          updated[role]=restore(initial?.[role]);
+          record({role,phase:"reflect",type:"reflection_rollback",reason:error.message});
+          console.warn(role,"reflection rolled back",error.message);
+          continue;
+        }
         for(const change of normalizeSkillNames(updated[role])) {
           const type=change.reason ? "skill_name_warning" : "skill_directory_renamed";
           record({role,phase:"reflect",type,...change});
@@ -150,6 +164,13 @@ async function episode(index:number) {
       renameSync(state+".tmp",state);
     }
     console.log(summary);
+  } catch(error) {
+    if(error instanceof DecisionError && history.length && !test && process.env.EMBODY_CONFIG) {
+      const failure={type:"decision_failed",index,instruction:history[0].instruction,reason:error.message};
+      record(failure);
+      writeFileSync(dir+"/decision-failure.json",JSON.stringify(failure),{flag:"wx",flush:true});
+    }
+    throw error;
   } finally {
     child.stdin.end();
     const timer = setTimeout(kill,8000);
