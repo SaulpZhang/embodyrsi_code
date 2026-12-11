@@ -80,18 +80,26 @@ async function episode(index:number) {
       try { process.kill(-child.pid,"SIGKILL"); } catch { /* already gone */ }
     }
   };
-  async function observe() {
+  async function observe(startup=false) {
     const timer = setTimeout(kill,180000);
     try {
-      const line = await lines.next();
-      if (line.done) throw Error("THOR exited or timed out before observation");
-      const state:State = JSON.parse(line.value);
-      record(state);
-      return state;
+      while(true) {
+        const line = await lines.next();
+        if (line.done) throw Error("THOR exited or timed out before observation");
+        const message=JSON.parse(line.value);
+        if(startup && message.type==="thor_startup_progress") {
+          timer.refresh();
+          console.log("THOR startup",message.stage,message.completed ?? "");
+          continue;
+        }
+        const state:State=message;
+        record(state);
+        return state;
+      }
     } finally {clearTimeout(timer);}
   }
   try {
-    let state = await observe();
+    let state = await observe(true);
     console.log("Goal",state.instruction);
     let previous="";
     const view=():View=>({...goalProgress(state),frame:state.frame,instruction:state.instruction,commands:state.commands,

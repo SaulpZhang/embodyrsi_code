@@ -266,6 +266,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         # Old experiments pin the launcher as well as the agent code. Only
         # overlay the reviewed files in the temporary execution directory.
         original = {
+            'world.py':'af2571c4b0bf817aad662d1a0d253140c3d4c12227659a98e45d90c0c1448f8a',
             'agents.ts':'de8a24067f0dbdbaa9a5819e552567abae9373c71f449f015f5a6ef79ba0be6c',
             'protocol.ts':'7a31a552728d3ccfca706ba3c56629d687754cbe53ca4a5c1a21c14e24aa0c37',
             'main.ts':'37238a1e961af2b78ffba4327ed899eb9323fcc3b1c1d057bd206e4b29fe1812',

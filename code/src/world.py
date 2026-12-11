@@ -19,6 +19,22 @@ from alfworld_parser import ThorOracleAgent, install_parser_fix
 FRAME_SIZE = 512
 
 
+def startup_progress(stage, **detail):
+    print(json.dumps(dict(type="thor_startup_progress", stage=stage, **detail)), file=pipe, flush=True)
+
+
+class StartupThorEnv(ThorEnv):
+    exploring = False
+    viewpoints = 0
+
+    def step(self, action, *args, **kwargs):
+        event = super().step(action, *args, **kwargs)
+        if self.exploring and action.get("action") == "TeleportFull":
+            self.viewpoints += 1
+            startup_progress("oracle_viewpoint", completed=self.viewpoints)
+        return event
+
+
 def thread_failure(args):
     threading.__excepthook__(args)
     os._exit(1)  # AI2-THOR otherwise waits indefinitely for a failed Unity child.
@@ -46,17 +62,26 @@ def run(split, index, out):
         path = paths[index]
         data = json.loads(path.read_text())
     scene = data["scene"]
-    env = ThorEnv(build_path=os.environ["THOR_BIN"],
+    env = StartupThorEnv(build_path=os.environ["THOR_BIN"],
                   player_screen_width=FRAME_SIZE, player_screen_height=FRAME_SIZE)
     try:
+        startup_progress("unity_started")
         env.reset(f'FloorPlan{scene["scene_num"]}')
+        startup_progress("scene_reset")
         env.restore_scene(scene["object_poses"], scene["object_toggles"], scene["dirty_and_empty"])
+        startup_progress("scene_restored")
         event = env.step(dict(scene["init_action"]))
         if not event.metadata["lastActionSuccess"]:
             raise RuntimeError(event.metadata["errorMessage"])
         rewards = Path(alfworld.__file__).parent / "agents/config/rewards.json"
         env.set_task(data, SimpleNamespace(reward_config=str(rewards)), reward_type="sparse")
-        controller = ThorOracleAgent(env, data, str(path.parent), load_receps=False, debug=False)
+        startup_progress("task_initialized")
+        env.exploring = True
+        try:
+            controller = ThorOracleAgent(env, data, str(path.parent), load_receps=False, debug=False)
+        finally:
+            env.exploring = False
+        startup_progress("oracle_ready")
         # Scene exploration moves the camera. Return to the dataset start pose.
         event = env.step(dict(scene["init_action"]))
         if not event.metadata["lastActionSuccess"]:
