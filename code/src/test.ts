@@ -115,6 +115,7 @@ import { readdirSync } from "node:fs";
 const payloads:string[]=[];
 const requests:{model:string;thinking:boolean;capped:boolean}[]=[];
 let turns=0;
+let overflow=false;
 let interaction=false;
 let forceLength=false;
 let truncateTurns=0;
@@ -133,7 +134,8 @@ const server=createServer(async (req,res)=>{
     capped:!("max_tokens" in body) && body.max_completion_tokens===12288 && body.temperature===0.7 && body.repetition_penalty===1.05});
   if (!summary) {turns++;payloads.push(JSON.stringify(body.messages));}
   const answer=interaction?"CHECK_RIGHT_MARKER":summary?"SUMMARY_MARKER":"PASS";
-  const input=turns===10 && !summary?25000:1000;
+  const input=overflow && !summary ? 35345 : turns===10 && !summary?25000:1000;
+  if(!summary) overflow=false;
   res.writeHead(200,{"Content-Type":"text/event-stream"});
   if(skillTrial && (turns===1 || body.model==="modelA")){
     const name=turns===1?"read":"set_plan";
@@ -207,6 +209,45 @@ try {
     const calls=readdirSync(path).sort().filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert(calls.some(c=>c.phase==="compaction" && c.response.choices[0].message.content==="SUMMARY_MARKER"));
   }
+  // Reproduce the saved CTA review: HTTP 200/stop above Pi's local window,
+  // followed by a successful overflow summary with willRetry=true.
+  const overflowEvents:any[]=[];
+  const overflowBot=await mind("CTA",cfg,restore(),root+"/overflow",[view],false,
+    {calls:0,tokens:0,limit:Infinity},e=>overflowEvents.push(e));
+  try {
+    turns=0;
+    for(let i=0;i<9;i++) await overflowBot.ask("review",{pad:"x".repeat(8500)},undefined,Infinity);
+    overflow=true;
+    try {
+      assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+    } catch(error) {
+      assert(error instanceof DecisionError && /compaction failed/.test(error.message));
+    }
+    assert(overflowEvents.some(e=>e.type==="compaction_end" && e.reason==="overflow" && e.willRetry));
+    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+    // Drop exactly Pi's scheduled continuation. Deliver it late, after the
+    // fallback, to check that it cannot issue another model request.
+    const originalTimer=globalThis.setTimeout;
+    let late:(()=>void)|undefined;
+    try {
+      globalThis.setTimeout=((callback:()=>void,ms:number,...args:any[])=>{
+        if(ms===100 && String(callback).includes("this.agent.continue()")) {
+          late=callback;
+          return originalTimer(()=>{},0);
+        }
+        return originalTimer(callback,ms,...args);
+      }) as typeof setTimeout;
+      overflow=true;
+      await assert.rejects(overflowBot.ask("review",view,undefined,Infinity),/did not start/);
+    } finally {globalThis.setTimeout=originalTimer;}
+    assert(late);
+    const beforeLate=turns;
+    late();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(turns,beforeLate);
+    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+    console.log("PASS overflow, missing and late continuation, subsequent CTA review");
+  } finally {await overflowBot.dispose();}
   skillTrial=true;
   for(const role of ["TASK","CTA"] as const){
     turns=0;payloads.length=0;

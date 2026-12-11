@@ -147,19 +147,22 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     try{transcript.save();}catch(e){console.warn("Trajectory save failed",e);}
   }
   flushTranscript();
-  let awaitingRetry=false;
+  // Pi schedules continue() after overflow compaction and suppresses its rejection.
+  // Track dispatch separately from active inference; a slow model has no timer.
+  let retryDue=0;
+  let autoRunning=false;
   let compressionError="";
   let truncated=false;
   session.subscribe(event=>{
     if (event.type==="message_end") {
       try{transcript.add(event.message);}catch(e){console.warn("Trajectory message failed",e);}
     }
-    if (event.type==="agent_end") {awaitingRetry=false;flushTranscript();}
+    if (event.type==="agent_end") flushTranscript();
     if (event.type==="compaction_start") {compacting=true; log({role,phase,...event});}
     if (event.type==="compaction_end") {
       compacting=false;
       log({role,phase,...event});
-      awaitingRetry=event.willRetry;
+      retryDue=event.willRetry ? performance.now()+5000 : 0;
       compressionError=event.errorMessage || (event.aborted?"Compaction aborted":"");
     }
     if (event.type==="tool_execution_start") log({role,phase,tool:event.toolName,args:event.args});
@@ -171,6 +174,23 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       if(truncated) log({role,phase,type:"length",usage:event.message.usage});
     }
   });
+  const continueTurn=session.agent.continue.bind(session.agent);
+  session.agent.continue=async ()=>{
+    if(!retryDue) {
+      if(session.agent.hasQueuedMessages()) await continueTurn();
+      return;
+    }
+    retryDue=0;
+    if(pending) return; // A complete plan or action was already submitted.
+    autoRunning=true;
+    try {
+      await continueTurn();
+    } catch(error) {
+      compressionError="Automatic continuation failed: "+String(error);
+    } finally {
+      autoRunning=false;
+    }
+  };
   // Count each model turn, including tool follow-ups. Keep the last turn for a text answer.
   const stream = session.agent.streamFn;
   let remaining = 0;
@@ -232,7 +252,11 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   // Let its event queue drain before starting another phase or closing the session.
   async function settle() {
     await new Promise<void>(resolve=>setImmediate(resolve));
-    while (session.isCompacting || awaitingRetry || session.agent.state.isStreaming) {
+    while (session.isCompacting || retryDue || autoRunning || session.agent.state.isStreaming) {
+      if(retryDue && !session.isCompacting && !session.agent.state.isStreaming && performance.now()>=retryDue) {
+        retryDue=0;
+        compressionError="Pi did not start its scheduled continuation";
+      }
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     if (compressionError) {
@@ -266,7 +290,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       const start=budget.calls;
       const images=frame && (!handler || stage==="plan")?[image(frame)]:undefined;
       if(handler && stage!=="plan" && session.messages.at(-1)?.role==="toolResult"){
-        await session.agent.continue();
+        await continueTurn();
       } else {
         await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
           {images,expandPromptTemplates:false});
@@ -294,7 +318,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
         if(handler && session.messages.at(-1)?.role==="assistant" &&
            ["user","toolResult"].includes(session.messages.at(-2)?.role??"")){
           session.agent.state.messages=session.messages.slice(0,-1);
-          await session.agent.continue();
+          await continueTurn();
         } else {
           await session.prompt(JSON.stringify({phase,...input,...(latestPlan?{plan:latestPlan}:{}),format:prompt(phase),retry}),
             {images,expandPromptTemplates:false});
