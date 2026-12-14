@@ -14,14 +14,14 @@
 每回合各自调用 Pi Coding Agent SDK 0.73.1 的 createAgentSession。会话、提示、记忆、辅助代码和技能互相独立。两个实例串行访问同一个三维机器人。只有调度器能把 Task 最终确定的动作交给 Python 环境。
 
 1. Task 查看首帧和任务，提出全局计划。CTA 审查，Task 可以根据建议修改。最终计划进入后续动作提示。
-2. 所有双 Agent 模式下，初始计划和每步动作各交给 CTA 审查一次。CTA 调用 `review_action` 提交结果。`PASS` 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
+2. 双 Agent 模式下，CTA 审核初始计划，再按唤醒条件审核后续提议。CTA 调用 `review_action` 提交结果。`PASS` 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
 3. 训练回合结束后各自决定是否更新工作区。记忆和工具可按需修改。两者完成后原子替换组内 harness.json。评估允许回合内临时记忆，禁止创建持久工具，不写回训练检查点。模型权重保持不变。
 
 ## 三维动作工具与超时
 
 Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfworld_action 的 command 始终使用固定的字符串定义。每步观测中的 commands 基于 ALFWorld OracleAgent 原生候选生成，使用下文的兼容性修复。commands 仅供参考。调度器保留 full 模式的 CTA 审核，最终 command 原样提交给 OracleAgent.step 一次。即使列表为空或命令不在列表中也会提交。每次提交计一个环境步，任务完成由 THOR 的 get_goal_satisfied() 判定。Task 和 CTA 在初始观察、决策、审核和复盘时可见 get_goal_conditions_met() 返回的当前满足数 goal_conditions_met 与总数 goal_conditions_total。计数可回退，不提供具体未满足条件或原因。每个动作必须包含非空 reason。CTA 没有动作工具。匹配的 Skill 必须先读取，策略是否适用由 Agent 独立判断。反思时 AGENTS.md 保留精简的通用原则，MEMORY.md 保存可迁移经验，不保留具体场景状态。
 
-set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会传给 CTA，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
+set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会在 CTA 被唤醒时传给它，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
 
 Task 初始 user 消息包含任务、首帧与规划指令。set_plan 保存计划，不计环境步数。之后由 Pi 从 tool 结果继续推理。alfworld_action 执行一次动作后返回 executed=true、success、feedback、errorMessage、held、commands、plan、won、done 和对应 RGB。执行失败也计一步。Full 模式下 CTA 提出建议时先返回 executed=false 和 advice，不消耗环境步数。Task 再次调用后直接执行。新观测和图片放在同一条 tool 消息中，目标服务须支持多模态工具结果。训练反思与独立 CTA 审查仍有自己的提示。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
 
@@ -154,13 +154,20 @@ state.json 的 next 为下一任务的零基索引。每轮保存结果和训练
 
 交替轮次由清单索引计算，恢复和任务重试沿用相同分工。默认 140 个训练任务分成 7 组，TASK 占 80 个，CTA 占 60 个。冻结角色仍可读取自己的经验，在工作区的临时修改不会写进下一任务。独立评测和训练后自动进行的 valid_unseen 全部冻结，后者仍复用训练的 SwanLab Run。可以用 `./eval_seen.sh full_task <训练目录名>` 或 `./eval_unseen.sh full <训练目录名>` 评估双角色检查点。旧实验普通恢复使用启动快照，旧版显式修复仍使用原文本审核方式。
 
-CTA 收到 task、current_state、executed_count、executed_history、available_commands、pending_proposal 和 global_plan。最近 8 步执行记录只包含环境实际执行的命令和各自结果，初始观察不算一步。更早的记录可用 history 查询。每次计划与动作审核都用 review_action 提交一次。通过只填 `{"decision":"PASS"}`。建议格式如下。
+CTA 收到 task、current_state、executed_count、executed_history、available_commands、pending_proposal 和 global_plan。执行记录只包含环境实际执行的命令和各自结果，初始观察不算一步。每次计划与动作审核都用 review_action 提交一次。通过 .env 中的 CTA_REVIEW_MODE 选择策略，CCI 新实验会将策略写入 config.json，恢复沿用快照。单 Agent 模式不启用审核。
+
+- `always` 每步审核首次提议，显示最近 8 步，通过时只填 `{"decision":"PASS"}`。
+- `adaptive` 为新双 Agent 实验的默认值。初始计划和后续每次审核都必须设置 watch。通过时例如 `{"decision":"PASS","watch":{"after_steps":5,"consecutive_failures":2}}`。执行 5 步或连续失败 2 次后，CTA 在下一条提议执行前被唤醒。若任务已结束则跳过审核。每次提交都会替换所有条件并重置计数。空对象 `{}` 表示本任务不再审核动作。若模型未能提交有效结果，沿用原计划或原提议，下次提议重新尝试审核。
+
+正整数条件包括 after_steps（步数）、consecutive_failures（连续失败）、repeated_action（连续相同命令）、no_progress（连续未增加已满足条件数）。布尔条件包括 progress_regression（进度下降）、progress_change（进度变化）、inventory_change（手持物变化）、plan_change（计划发生修改）。任意条件满足时合并为一次审核。只有环境真正执行的动作参与计数。计划修改可在下次提议时单独唤醒 CTA。初始计划设置 after_steps=1 时，先执行一步再审核第二步。
+
+自适应审核输入中，wakeup 说明上次审核位置、经过步数、原条件和触发原因。executed_history 包含上次审核以来的每一步，超过 8 步时缩短反馈和错误文本。可用 history 和 inspect_scene 查阅完整记录及图片。以下为 adaptive 建议示例，always 模式省略 watch。
 
 ```json
-{"decision":"SUGGEST","problem":"Missing wash step","evidence":"The object was picked up and has not been washed.","suggestion":"Wash it at the sink before placement."}
+{"decision":"SUGGEST","problem":"Missing wash step","evidence":"The object was picked up and has not been washed.","suggestion":"Wash it at the sink before placement.","watch":{"inventory_change":true,"no_progress":4}}
 ```
 
-TASK 收到建议后重新决策，仍可保留原动作。每个完成的双角色任务目录下的 interventions.json 按步记录原命令、审核、最终动作、目标进度、动作结果、后续连续相同行为次数及任务结果。UNAVAILABLE 表示审核失败后沿用提议。CTA 反思收到按步压缩的记录，完整建议和反馈可用 history(index=步号) 查看。动作变化和进度变化都不能证明因果关系。
+TASK 收到建议后重新决策，仍可保留原动作。每个完成的双角色任务目录下的 interventions.json 按步记录原命令、审核、最终动作、目标进度、动作结果、后续连续相同行为次数及任务结果。SLEEP 表示本步未调用 CTA，PASS 表示已审且通过，UNAVAILABLE 表示审核失败后沿用提议。subsequent_outcome 统计本次审核后直至下次审核前或任务结束的实际结果，包含本步。训练中 CTA 通过复盘自主调整 AGENTS.md、MEMORY.md、Skills 或工具里的监控经验。每个新任务独立设置 watch，冻结评测也能调整本任务的唤醒条件，但不写回经验。CTA 反思收到按步压缩的记录，完整建议和反馈可用 history(index=步号) 查看。动作变化和进度变化都不能证明因果关系。
 
 每个可更新的角色收到本任务成功读取的 Skill 列表。每 20 个训练任务，在常规反思中提醒当前可更新角色检查重复、冲突和过时的 Skill，自主决定合并、修改或淘汰。skillUsage 随角色检查点记录当前版本在可更新任务中被读取的任务数及其中的成功数，同一步骤多次读取不会重复计算。正文修改或移除后清除旧版本计数。技能读取不表示实际采纳。events.jsonl 的 skill_changes 记录新增、修改和移除的 SKILL.md。没有额外评测门槛或基于成绩的回滚。
 

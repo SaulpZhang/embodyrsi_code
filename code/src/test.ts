@@ -1,4 +1,5 @@
 import "./reviews.test.ts";
+import "./watch.test.ts";
 import "./skill-names.test.ts";
 import "./actions.test.ts";
 import assert from "node:assert/strict";
@@ -99,7 +100,11 @@ assert.throws(()=>config(root+"/missing"),/ENOENT/);
 writeFileSync(root+"/.env",["EXPERIMENT=unit","MODE=full","SPLIT=train","START=0","EPISODES=1",
   "MAX_CALLS=10","MAX_STEPS=1","TASK_THINKING=true","CTA_THINKING=true","TASK_MODEL=modelA","CTA_MODEL=modelB",
   "TASK_BASE_URL=http://localhost:8000/v1","CTA_BASE_URL=http://localhost:8001/v1"].join("\n"));
+assert.equal(config(root+"/.env").adaptive,true);
+// Existing scripted Pi replies use the original always-review schema.
+writeFileSync(root+"/.env","\nCTA_REVIEW_MODE=always\n",{flag:"a"});
 const cfg=config(root+"/.env");
+assert.equal(cfg.adaptive,false);
 writeFileSync(root+"/.env",readFileSync(root+"/.env","utf8").replace("MAX_CALLS=10","MAX_CALLS=unlimited"));
 assert.equal(config(root+"/.env").calls,Infinity);
 assert.notEqual(cfg.TASK.id,cfg.CTA!.id);

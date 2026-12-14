@@ -1,3 +1,4 @@
+import {Monitor} from "./watch.ts";
 import {blockSize,learners,skillChanges,usageFor} from "./evolution.ts";
 import {interventionLog,reflectionInput,type Intervention} from "./reviews.ts";
 import {normalizeSkillNames} from "./skill-names.ts";
@@ -66,6 +67,7 @@ async function episode(index:number) {
        (event.role==="TASK" || event.role==="CTA")) readSkills[event.role].add(event.skillRead);
   };
   record({index, learners:active,skillMaintenance:maintenance,split:cfg.split, mode:cfg.mode, task:cfg.TASK.id, cta:cfg.CTA?.id,
+    ...(cfg.CTA?{reviewMode:cfg.adaptive?"adaptive":"always"}:{}),
     inputFiles:Object.fromEntries(Object.entries(notes).map(([k,v])=>[k,Object.keys(v.files)])), maxSteps:cfg.steps, maxCalls:Number.isFinite(cfg.calls)?cfg.calls:"unlimited"});
   const history:View[]=[];
   const budget={calls:0,tokens:0,limit:cfg.calls};
@@ -128,7 +130,8 @@ async function episode(index:number) {
       history.push(next);
       return next;
     };
-    const flow={ask,history,critic:!!agents.CTA,log:record,execute};
+    const monitor=cfg.adaptive && agents.CTA?new Monitor():undefined;
+    const flow={ask,history,critic:!!agents.CTA,log:record,execute,monitor};
     const perStep=agents.CTA?3:2;
     if(!offline && left()<(agents.CTA?6:3)) throw Error("Insufficient MAX_CALLS for planning and one step");
     let globalPlan=offline?"":await plan(flow,view());
@@ -138,7 +141,7 @@ async function episode(index:number) {
       globalPlan=decision.plan;
       if(offline) await execute(decision.action);
       if(agents.CTA && "originalCommand" in decision) {
-        interventions.push({step:steps,original_proposal:decision.originalCommand,review:decision.review,
+        interventions.push({step:steps,original_proposal:decision.originalCommand,review:decision.review,wakeup:decision.wakeup,
           final_action:decision.action,action_changed:decision.correctionCandidate,
           before:history[steps-1],after:history[steps]});
       }
@@ -163,7 +166,9 @@ async function episode(index:number) {
             success:state.success,errorMessage:state.errorMessage,steps,
             ...(legacy?{}:{skill_maintenance_due:maintenance,skills_read:[...readSkills[role]],
               ...(maintenance?{skill_read_outcomes:usage}:{})}),
-            ...(role==="CTA" && !legacy ? {interventions:reflectionInput(reviews)} :
+            ...(role==="CTA" && !legacy ? {interventions:reflectionInput(reviews),
+                ...(monitor?{initial_watch:interventions[0]?.wakeup?.previous_watch,
+                  executed_steps:steps,remaining_watch:monitor.check(history)}:{})} :
               {trajectory:history.map(x=>[x.previous,x.success,x.held])})},state.frame);
           updated[role]=snapshot(role);
         } catch(error) {

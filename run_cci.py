@@ -69,6 +69,7 @@ def settings(env):
     if 'TRAIN_TASKS_PER_TYPE' in values:
         cfg['TRAIN_TASKS_PER_TYPE'] = values['TRAIN_TASKS_PER_TYPE']
     cfg['SWANLAB_MODE']=values.get('SWANLAB_MODE','local')
+    cfg['CTA_REVIEW_MODE']=values.get('CTA_REVIEW_MODE','adaptive')
     for k in ('TASK_BASE_URL','CTA_BASE_URL'):
         url=urlsplit(cfg[k] or '')
         check(not (url.username or url.password or url.query or url.fragment),'Credentials must use API_KEY fields')
@@ -97,6 +98,10 @@ def prepare(out, source, mode, split, frozen, legacy, dry):
     group=out/('full' if mode=='solo' else mode)
     learn=not frozen
     cfg=settings(source/'.env')
+    if mode in DUAL_MODES:
+        if legacy:
+            cfg['CTA_REVIEW_MODE']='always'
+        check(cfg['CTA_REVIEW_MODE'] in ('always','adaptive'),'Invalid CTA_REVIEW_MODE')
     cfg.update(MODE=mode,SPLIT=split,EXPERIMENT=out.name,FROZEN_EVAL=str(frozen).lower(),EPISODES='1')
     state=prior(out,group,mode,split,tasks,learn) if legacy else {'next':0}
     if dry:

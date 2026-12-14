@@ -62,6 +62,7 @@ echo 'broken' > "$dir/full/harness.json"
 echo 'changed' > code/src/main.ts
 sed -i 's/MAX_STEPS=50/MAX_STEPS=1/' .env
 echo 'TRAIN_TASKS_PER_TYPE=1' >> .env
+echo 'CTA_REVIEW_MODE=always' >> .env
 ./resume.sh "${dir#runs/}" --dry-run
 test -d "$dir"
 if INJECT=1 ./resume.sh "${dir#runs/}" > retry-first.log 2>&1; then exit 4; fi
@@ -91,6 +92,7 @@ grep -q 'FINISHED tasks=3 valid_unseen=3' "$dir/status.log"
 test -f "$dir/episode-1_retry_2.log"
 test "$(find "$dir/full" -path "*/run-full-train-*/attempt.json"|wc -l)" = 5
 test "$(find "$dir" -maxdepth 1 -name 'episode-1*.log'|wc -l)" = 3
+grep -q '"reviewMode":"adaptive"' "$dir"/full/run-full-train-2-*/events.jsonl
 grep '"maxSteps":50' "$dir"/full/run-full-train-2-*/events.jsonl
 ./resume.sh "${dir#runs/}" --dry-run
 grep 'slot' runs/*/episode-0.log

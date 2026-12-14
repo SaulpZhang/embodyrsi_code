@@ -39,6 +39,9 @@ export function config(path = ".env") {
     return {id: required(role + "_MODEL"), baseUrl, key: env[role + "_API_KEY"] || "",
       thinking: thinking ? thinking === "true" : undefined};
   }
+  const reviewMode=env.CTA_REVIEW_MODE??"adaptive";
+  if(dualModes.has(mode) && !["always","adaptive"].includes(reviewMode)) throw Error("Invalid CTA_REVIEW_MODE");
+  const adaptive=dualModes.has(mode) && reviewMode==="adaptive" && process.env.EMBODY_LEGACY_REVIEW!=="1";
   const swanMode=env.SWANLAB_MODE??"local";
   if(!["online","local","disabled"].includes(swanMode)) throw Error("SWANLAB_MODE must be online, local or disabled");
   const sampling={maxOutput:Number(env.MAX_OUTPUT_TOKENS??12288),
@@ -46,7 +49,7 @@ export function config(path = ".env") {
   if(!Number.isSafeInteger(sampling.maxOutput)||sampling.maxOutput<1||sampling.maxOutput>32768 ||
      !(sampling.temperature>=0 && sampling.temperature<=2) ||
      !(sampling.repetitionPenalty>0 && sampling.repetitionPenalty<=2)) throw Error("Invalid sampling parameters");
-  return {frozenEval,sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
+  return {adaptive,frozenEval,sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
     steps: integer("MAX_STEPS"), calls: required("MAX_CALLS")==="unlimited" ? Infinity : integer("MAX_CALLS"),
     TASK: endpoint("TASK"), CTA: dualModes.has(mode) ? endpoint("CTA") : undefined};
 }
@@ -66,7 +69,18 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     .map(f=>[f.slice(0,-3),readFileSync(promptDir+"/"+f,"utf8").trim()]));
   const prompt=(phase:string)=>{
     if(!templates[phase]) throw Error("Missing prompt: "+role+"/"+phase);
-    return templates[phase];
+    if(role!=="CTA") return templates[phase];
+    const adaptive=cfg.adaptive;
+    if(phase==="system"){
+      const system=templates.system
+        .replace("{{history_scope}}",adaptive ? "The list covers all actions since your previous review." : "The list contains up to eight recent steps.")
+        .replace("{{review_scope}}",adaptive ? "Review the initial plan, then only proposals presented on wake-up." : "Review each initial plan and each proposed action once.")
+        .replace("{{pass_fields}}",adaptive ? "Set watch with every verdict. Use decision PASS without advice" : "Use decision PASS alone");
+      return adaptive ? system+"\n\n"+templates.monitor : system;
+    }
+    if(!adaptive) return templates[phase];
+    if(phase==="reflect") return templates.reflect+"\n\n"+templates.timing;
+    return templates[phase]+" Choose the next watch object now, including on PASS.";
   };
   const cwd = resolve(dir,role);
   if(!Object.hasOwn(h.files,"AGENTS.md")) h.files["AGENTS.md"]=Buffer.from("# Private notes\n").toString("base64");
@@ -106,7 +120,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   if(role==="CTA" && process.env.EMBODY_LEGACY_REVIEW!=="1") customTools.push(reviewTool(review=>{
     if(!reviewing || submittedReview) throw Error("Only one review per proposal.");
     submittedReview=review;
-  }));
+  },cfg.adaptive));
   let handler:Submit|undefined, failure:unknown;
   const image=(frame:string)=>({type:"image" as const,mimeType:"image/png",data:readFileSync(dir+"/"+frame,"base64")});
   async function submit(proposal:Proposal){
