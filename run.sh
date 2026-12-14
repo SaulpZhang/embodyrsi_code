@@ -13,7 +13,7 @@ case "${1:-run}" in
  metrics|metrics-sync|dashboard)
     name=${2:?Specify experiment name}
     mode=${3:-full}
-    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ && "$mode" =~ ^(full|fixed|solo|evolving)$ ]]
+    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ && "$mode" =~ ^(full|full_task|full_cta|full_alternating|fixed|solo|evolving)$ ]]
     base="${RUNS_PATH:-$PWD/runs}/$name"
     test -d "$base"
     if [[ "$1" == metrics-sync ]]; then

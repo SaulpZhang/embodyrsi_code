@@ -1,3 +1,4 @@
+import "./reviews.test.ts";
 import "./skill-names.test.ts";
 import "./actions.test.ts";
 import assert from "node:assert/strict";
@@ -10,6 +11,8 @@ const root=mkdtempSync((process.env.TMPDIR||"/tmp")+"/embody-");
 const view={goal_conditions_met:0,goal_conditions_total:3,frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
   commands:["go to desk 1","go to shelf 1"]};
 const calls:string[]=[];
+const pass=JSON.stringify({decision:"PASS"});
+const suggest=(suggestion:string)=>({decision:"SUGGEST",problem:"missing step",evidence:"image",suggestion});
 function script(replies:string[]) {
   calls.length=0;
   const ask:Ask=async (role,phase,input,frame,hold,submit)=>{
@@ -17,7 +20,7 @@ function script(replies:string[]) {
     const reply=replies.shift();
     assert(reply);
     if(submit) await submit({command:reply.split("\n").at(-1)!,callId:"mock",reason:""});
-    return reply;
+    return role==="CTA" ? reply==="PASS"?pass:JSON.stringify(suggest(reply)) : reply;
   };
   return {ask,critic:true,log:()=>{},execute:async()=>view};
 }
@@ -154,6 +157,16 @@ const server=createServer(async (req,res)=>{
       res.write("data: "+JSON.stringify({model:body.model,choices:[choice]})+"\n\n");
     res.end("data: [DONE]\n\n");return;
   }
+  if (!summary && input!==35345 && body.model==="modelB" && body.tools?.some((t:any)=>t.function.name==="review_action")) {
+    assert.equal(body.tool_choice,"required");
+    assert.equal(body.parallel_tool_calls,false);
+    const args=interaction?suggest("CHECK_RIGHT_MARKER"):{decision:"PASS"};
+    const delta={role:"assistant",tool_calls:[{index:0,type:"function",id:"review_"+turns,
+      function:{name:"review_action",arguments:JSON.stringify(args)}}]};
+    for(const choice of [{index:0,delta,finish_reason:null},{index:0,delta:{},finish_reason:"tool_calls"}])
+      res.write("data: "+JSON.stringify({model:body.model,choices:[choice],usage:{prompt_tokens:input,completion_tokens:1,total_tokens:input+1}})+"\n\n");
+    res.end("data: [DONE]\n\n");return;
+  }
   if (repeatTool && body.tool_choice==="none") direct=true;
   if ((interaction && body.model==="modelA") || (repeatTool && !direct && turns<=4)) {
     const revise=interaction && (turns===1 || turns===4);
@@ -189,7 +202,7 @@ try {
     const logs:any[]=[];
     const bot=await mind(role,cfg,restore(),dir,[view],false,{calls:0,tokens:0,limit:15},e=>logs.push(e));
     try {
-      for(let i=0;i<11;i++) await bot.ask("plan",{id:"MARKER_"+i+"_",pad:"x".repeat(8500)},undefined,1);
+      for(let i=0;i<11;i++) await bot.ask("reflect",{id:"MARKER_"+i+"_",pad:"x".repeat(8500)},undefined,1);
       assert(payloads[9].includes("MARKER_0_"),"history was cut before threshold");
       assert(logs.some(e=>e.type==="compaction_end" && e.reason==="threshold" &&
         e.result?.summary.includes("SUMMARY_MARKER")));
@@ -219,12 +232,12 @@ try {
     for(let i=0;i<9;i++) await overflowBot.ask("review",{pad:"x".repeat(8500)},undefined,Infinity);
     overflow=true;
     try {
-      assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+      assert.equal(await overflowBot.ask("review",view,undefined,Infinity),pass);
     } catch(error) {
       assert(error instanceof DecisionError && /compaction failed/.test(error.message));
     }
     assert(overflowEvents.some(e=>e.type==="compaction_end" && e.reason==="overflow" && e.willRetry));
-    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),pass);
     // Drop exactly Pi's scheduled continuation. Deliver it late, after the
     // fallback, to check that it cannot issue another model request.
     const originalTimer=globalThis.setTimeout;
@@ -245,7 +258,7 @@ try {
     late();
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(turns,beforeLate);
-    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),"PASS");
+    assert.equal(await overflowBot.ask("review",view,undefined,Infinity),pass);
     console.log("PASS overflow, missing and late continuation, subsequent CTA review");
   } finally {await overflowBot.dispose();}
   skillTrial=true;
@@ -289,9 +302,12 @@ try {
   try {
     const executed:string[]=[];
     let current:typeof view & {feedback?:string,previous?:string}=view;
-    const flow={ask,critic:true,log:episodeRecorder(root+"/single"),execute:async(action:string)=>{
+    const history=[view];
+    const flow={ask,history,critic:true,log:episodeRecorder(root+"/single"),execute:async(action:string)=>{
       executed.push(action);
-      return current={...view,previous:action,feedback:"ARRIVED",goal_conditions_met:executed.length===1?1:0};
+      current={...view,previous:action,feedback:"ARRIVED",goal_conditions_met:executed.length===1?1:0};
+      history.push(current);
+      return current;
     }};
     writeFileSync(root+"/single/0000.png","frame");
     const one=await choose(flow,view,"initial");
@@ -314,8 +330,16 @@ try {
     for(const [msg,met] of [[next[1],0],[JSON.parse(payloads[2]).at(-1),0],[next[5],0],
                            [next.at(-1),1],[JSON.parse(payloads[6]).at(-1),1]] as const) {
       const data=JSON.parse(typeof msg.content==="string"?msg.content:msg.content[0].text);
-      assert.equal(data.goal_conditions_met,met);
-      assert.equal(data.goal_conditions_total,3);
+      const state=data.current_state??data;
+      assert.equal(state.goal_conditions_met,met);
+      assert.equal(state.goal_conditions_total,3);
+      if(data.phase==="review"){
+        assert.equal(data.pending_proposal.executed,false);
+        assert.equal(data.pending_proposal.command,met?"go to shelf 1":"go to desk 1");
+        assert.deepEqual(data.available_commands,view.commands);
+        assert.equal(data.executed_count,met);
+        assert.equal(data.executed_history.at(-1)?.command,met?"go to shelf 1":undefined);
+      }
     }
     console.log("PASS Task and CTA receive current native goal counts, including held proposals");
     assert.equal(two.plan,one.plan);
@@ -345,7 +369,10 @@ try {
     assert.deepEqual(calls[0].request.messages,JSON.parse(payloads[role==="TASK"?0:2]));
     assert(calls.every(c=>c.role===role && c.status==="complete"));
     if(role==="TASK") assert.deepEqual(calls.map(c=>c.response.choices[0].message.tool_calls[0].function.name),["update_plan","alfworld_action","update_plan","alfworld_action","alfworld_action","alfworld_action"]);
-    else assert.equal(calls[0].response.choices[0].message.content,"CHECK_RIGHT_MARKER");
+    else {
+      assert.equal(calls[0].response.choices[0].message.tool_calls[0].function.name,"review_action");
+      assert.deepEqual(chat.messages.filter((m:any)=>m.role==="tool").map((m:any)=>m.tool_call_id),["review_3","review_7"]);
+    }
   }
   const retryEvents:any[]=[];
   const retryBot=await mind("TASK",cfg,restore(),root+"/retry",[view],false,budget,e=>retryEvents.push(e));
@@ -371,7 +398,7 @@ try {
   try {
     turns=0;
     truncateTurns=2;
-    assert.equal(await reviewer.ask("review",view,undefined,Infinity),"PASS");
+    assert.equal(await reviewer.ask("review",view,undefined,Infinity),pass);
     assert.deepEqual(requests.slice(-3).map(r=>r.thinking),[true,true,false]);
     const executed:string[]=[];
     const flow={...script(["go to desk 1"]),log:(e:object)=>events.push(e),
@@ -385,7 +412,7 @@ try {
     assert.deepEqual(executed,["go to desk 1"]);
     assert.deepEqual(result.dialogue,[]);
     assert(events.some(e=>e.type==="review_fallback" && e.fallback==="original_proposal"));
-    assert.equal(await reviewer.ask("review",view,undefined,Infinity),"PASS");
+    assert.equal(await reviewer.ask("review",view,undefined,Infinity),pass);
     assert.equal(requests.at(-1)?.thinking,true);
     const fail=script(["initial plan"]);
     const submitPlan=fail.ask;

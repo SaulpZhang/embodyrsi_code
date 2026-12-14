@@ -1,6 +1,7 @@
 import {appendFileSync,renameSync,writeFileSync} from "node:fs";
 import type { Role } from "./agents.ts";
 import { goalProgress, type View } from "./harness.ts";
+import {parseReview,reviewInput,type Review} from "./reviews.ts";
 import type { Proposal } from "./actions.ts";
 
 export type Submit={
@@ -9,14 +10,26 @@ export type Submit={
 };
 export type Ask = (role:Role,phase:string,input:object,frame?:string,hold?:number,
   submit?:Submit)=>Promise<string>;
-type Flow = {ask:Ask; critic:boolean; log:(e:object)=>void; execute:(action:string)=>Promise<View>};
+type Flow = {ask:Ask; history?:View[]; critic:boolean; log:(e:object)=>void; execute:(action:string)=>Promise<View>};
 // Only errors identified at the model boundary may bypass a review.
 export class DecisionError extends Error {}
-async function review(flow:Flow,phase:"plan"|"review",input:object,frame:string,hold:number) {
+async function review(flow:Flow,view:View,plan:string,hold:number,p?:Proposal) {
+  const phase=p?"review":"plan";
+  const frame=view.frame;
+  const legacy=process.env.EMBODY_LEGACY_REVIEW==="1";
+  const input=legacy ? {...view,plan,...(p?{proposal:[p.reason,p.command].filter(Boolean).join("\n")}:{})}
+    :reviewInput(view,flow.history??[view],plan,p);
   try {
     const reply=await flow.ask("CTA",phase,input,frame,hold);
-    if(!reply.trim()) throw new DecisionError("Empty CTA review");
-    return verdict(reply);
+    if(legacy) {
+      if(!reply.trim()) throw new DecisionError("Empty CTA review");
+      return {advice:/^(?:\*\*)?PASS(?:\*\*)?[.!]?$/i.test(reply.trim())?"PASS":reply.trim(),review:null};
+    }
+    try {
+      const review=parseReview(JSON.parse(reply));
+      return {advice:review.decision==="PASS"?"PASS":JSON.stringify(review),review};
+    }
+    catch {throw new DecisionError("Missing or invalid review_action result");}
   } catch(error) {
     if(!(error instanceof DecisionError)) throw error;
     const event={role:"CTA",phase,frame,type:"review_fallback",reason:error.message,
@@ -26,49 +39,51 @@ async function review(flow:Flow,phase:"plan"|"review",input:object,frame:string,
     return null;
   }
 }
-function verdict(reply:string) {
-  const value=reply.trim();
-  return /^(?:\*\*)?PASS(?:\*\*)?[.!]?$/i.test(value) ? "PASS" : value;
-}
 
 export async function plan(flow:Flow,view:View) {
   const {ask,critic,log}=flow;
   const hold=critic?3:2;
   let plan="",advice="PASS";
+  let planReview:Review|null=null;
   const submit=(needsReview:boolean):Submit=>async p=>{
     const previousPlan=plan;
     plan=p.command;
     log({globalPlan:plan,...(previousPlan?{previousPlan,phase:"revise",advice}:{phase:"plan"})});
     if(needsReview && critic){
-      const result=await review(flow,"plan",{...view,plan},view.frame,hold+1);
+      const result=await review(flow,view,plan,hold+1);
       if(result===null) return {data:{...goalProgress(view),phase:"propose",plan,commands:view.commands}};
-      advice=result;
-      log({planningRound:1,plan,advice});
-      if(advice!=="PASS") return {data:{...goalProgress(view),phase:"revise",plan,advice}};
+      advice=result.advice;
+      planReview=result.review;
+      log({planningRound:1,plan,advice,review:planReview});
+      if(advice!=="PASS") return {data:{...goalProgress(view),phase:"revise",plan,advice:planReview??advice}};
     }
     return {data:{...goalProgress(view),phase:"propose",plan,commands:view.commands}};
   };
   await ask("TASK","plan",view,view.frame,hold+(critic?2:0),submit(true));
-  if(advice!=="PASS") await ask("TASK","revise",{...view,plan,advice},view.frame,hold,submit(false));
+  if(advice!=="PASS") await ask("TASK","revise",{...view,plan,advice:planReview??advice},view.frame,hold,submit(false));
   return plan;
 }
 
 export async function choose(flow:Flow,view:View,plan:string) {
   const {ask,critic,log,execute}=flow;
   let proposal="",first="",action:string|undefined,advice="PASS";
-  const dialogue:{proposal:string;advice:string}[]=[];
+  let assessment:Review|null=null;
+  const dialogue:{proposal:string;advice:string;review:Review|null}[]=[];
   const submit=(phase:"propose"|"decide"):Submit=>{
     const handle:Submit=async p=>{
       if(phase==="propose"){
         first=p.command;
         proposal=[p.reason,first].filter(Boolean).join("\n");
         if(critic){
-          const result=await review(flow,"review",{...view,plan,proposal},view.frame,1);
+          const result=await review(flow,view,plan,1,p);
           if(result!==null) {
-            advice=result;
-            dialogue.push({proposal,advice});
-            log({frame:view.frame,round:1,plan,proposal,advice});
-            if(advice!=="PASS") return {data:{...goalProgress(view),phase:"decide",executed:false,proposal,advice,plan,commands:view.commands}};
+            assessment=result.review;
+            advice=result.advice;
+            dialogue.push({proposal,...result});
+            log({frame:view.frame,round:1,plan,proposal,...result});
+            if(advice!=="PASS") return {data:{...goalProgress(view),phase:"decide",executed:false,
+              proposal:assessment?{command:p.command,reason:p.reason}:proposal,
+              advice:assessment??advice,plan,commands:view.commands}};
           }
         }
       }
@@ -85,9 +100,9 @@ export async function choose(flow:Flow,view:View,plan:string) {
     return handle;
   };
   await ask("TASK","propose",{...view,plan},view.frame,critic?2:0,submit("propose"));
-  if(advice!=="PASS") await ask("TASK","decide",{...view,plan,proposal,advice},view.frame,0,submit("decide"));
+  if(advice!=="PASS") await ask("TASK","decide",{...view,plan,proposal,advice:assessment??advice},view.frame,0,submit("decide"));
   if(action===undefined) throw Error("Missing execution");
-  return {proposal,dialogue,action,plan,correctionCandidate:action!==first};
+  return {proposal,dialogue,action,plan,originalCommand:first,review:assessment,correctionCandidate:action!==first};
 }
 
 // The runtime owns this file outside the writable, inherited agent workspace.

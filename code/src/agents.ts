@@ -1,3 +1,5 @@
+import {dualModes} from "./evolution.ts";
+import {reviewTool,type Review} from "./reviews.ts";
 import {createHash} from "node:crypto";
 import {trajectory} from "./trajectory.ts";
 import {traceCompletions} from "./completions.ts";
@@ -25,7 +27,7 @@ export function config(path = ".env") {
   }
   const mode = required("MODE"), split = required("SPLIT"), name = required("EXPERIMENT");
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw Error("Invalid experiment name");
-  if (!["fixed","evolving","full","solo"].includes(mode)) throw Error("Invalid MODE");
+  if (!dualModes.has(mode) && !["fixed","evolving","solo"].includes(mode)) throw Error("Invalid MODE");
   if (!["train","valid_seen","valid_unseen"].includes(split)) throw Error("Invalid SPLIT");
   const frozenEval = env.FROZEN_EVAL === "true";
   if (mode === "solo" && split === "train" && !frozenEval) throw Error("solo requires an evaluation split");
@@ -46,7 +48,7 @@ export function config(path = ".env") {
      !(sampling.repetitionPenalty>0 && sampling.repetitionPenalty<=2)) throw Error("Invalid sampling parameters");
   return {frozenEval,sampling,swanMode,swanProject:env.SWANLAB_PROJECT || "embodyrsi",mode, split, name, start: integer("START",0), count: integer("EPISODES"),
     steps: integer("MAX_STEPS"), calls: required("MAX_CALLS")==="unlimited" ? Infinity : integer("MAX_CALLS"),
-    TASK: endpoint("TASK"), CTA: mode === "full" ? endpoint("CTA") : undefined};
+    TASK: endpoint("TASK"), CTA: dualModes.has(mode) ? endpoint("CTA") : undefined};
 }
 
 import {box} from "./native.ts";
@@ -73,7 +75,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   const skillRoot=cwd+"/initial/skills";
   const instructions=Buffer.from(h.files["AGENTS.md"]??"","base64").toString("utf8");
   const extra=["Your private working directory is /work. Use relative paths.",
-    learn?"Regular files persist after training except PLAN.md.":"Changes are temporary for this evaluation.",
+    learn?"Regular files persist after training except PLAN.md.":"Changes are temporary for this episode.",
     "Workspace files: "+Object.keys(h.files).filter(p=>!p.startsWith("skills/")).slice(0,100).join(", "),
     "Private AGENTS.md (subordinate to the task and phase rules):",instructions].join("\n");
   const agentDir = cwd+"/pi";
@@ -99,7 +101,12 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   const hasSkills=skills.some(s=>!s.disableModelInvocation);
   const customTools = toolsFor(dir,history,role);
   let pending:Proposal|undefined;
-  let selecting=false;
+  let selecting=false, reviewing=false;
+  let submittedReview:Review|undefined;
+  if(role==="CTA" && process.env.EMBODY_LEGACY_REVIEW!=="1") customTools.push(reviewTool(review=>{
+    if(!reviewing || submittedReview) throw Error("Only one review per proposal.");
+    submittedReview=review;
+  }));
   let handler:Submit|undefined, failure:unknown;
   const image=(frame:string)=>({type:"image" as const,mimeType:"image/png",data:readFileSync(dir+"/"+frame,"base64")});
   async function submit(proposal:Proposal){
@@ -153,6 +160,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
   let autoRunning=false;
   let compressionError="";
   let truncated=false;
+  const reads=new Map<string,string>();
   session.subscribe(event=>{
     if (event.type==="message_end") {
       try{transcript.add(event.message);}catch(e){console.warn("Trajectory message failed",e);}
@@ -165,7 +173,16 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       retryDue=event.willRetry ? performance.now()+5000 : 0;
       compressionError=event.errorMessage || (event.aborted?"Compaction aborted":"");
     }
-    if (event.type==="tool_execution_start") log({role,phase,tool:event.toolName,args:event.args});
+    if (event.type==="tool_execution_start") {
+      log({role,phase,tool:event.toolName,args:event.args});
+      const path=event.args?.path;
+      if(event.toolName==="read" && typeof path==="string" && path.endsWith("/SKILL.md"))
+        reads.set(event.toolCallId,path);
+    }
+    if(event.type==="tool_execution_end" && reads.has(event.toolCallId)){
+      if(!event.isError) log({role,phase,skillRead:reads.get(event.toolCallId)});
+      reads.delete(event.toolCallId);
+    }
     if (event.type==="tool_execution_end") log({role,phase,tool:event.toolName,error:event.isError,
       feedback:event.isError ? event.result?.content?.[0]?.text : undefined});
     if (event.type==="message_end" && event.message.role==="assistant") {
@@ -181,7 +198,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       return;
     }
     retryDue=0;
-    if(pending) return; // A complete plan or action was already submitted.
+    if(pending || submittedReview) return; // Never replay a completed tool submission.
     autoRunning=true;
     try {
       await continueTurn();
@@ -202,7 +219,9 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (budget.calls>=budget.limit || remaining<=0) throw Error("Inference budget exhausted");
     const last=context.messages.at(-1);
     if (last?.role==="toolResult") {
-      if (selecting && last.isError) answerOnly=true;
+      if(reviewing && last.isError && last.toolName==="review_action" && answerOnly)
+        throw Error("Invalid CTA verdict after format correction");
+      if ((selecting || reviewing) && last.isError) answerOnly=true;
       const assistant=context.messages.findLast(m=>m.role==="assistant");
       if (assistant?.role==="assistant") {
         for (const block of assistant.content) {
@@ -234,6 +253,11 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if (noThinking || thinking!==undefined) body.chat_template_kwargs={enable_thinking:noThinking ? false : thinking};
     if (Array.isArray(body.tools) && !body.tools.length) delete body.tools;
     if ((!remaining || answerOnly) && body.tools) body.tool_choice="none";
+    if(reviewing && Array.isArray(body.tools) && body.tools.some(t=>t.function.name==="review_action")) {
+      if(!remaining || answerOnly) body.tools=body.tools.filter(t=>t.function.name==="review_action");
+      body.tool_choice="required";
+      body.parallel_tool_calls=false;
+    }
     if(handler && !selecting) {
       if ((!remaining || answerOnly) && Array.isArray(body.tools))
         body.tools=body.tools.filter(t=>t.function.name==="set_plan");
@@ -265,7 +289,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       if(failure) throw failure;
       log({role,phase,type:"compaction_failed",message});
       // A tool may have already changed the world. Never replay its submission.
-      if(!pending) throw new DecisionError(role+" compaction failed: "+message);
+      if(!pending && !submittedReview) throw new DecisionError(role+" compaction failed: "+message);
     }
   }
   return {
@@ -279,9 +303,12 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       truncated=false;
       selecting=role==="TASK" && ["propose","decide"].includes(stage);
       pending=undefined;
+      reviewing=role==="CTA" && process.env.EMBODY_LEGACY_REVIEW!=="1" && (stage==="plan" || stage==="review");
+      submittedReview=undefined;
       seen.clear();
       answerOnly=false;
       session.setActiveToolsByName(customTools.filter(t=>
+        t.name==="review_action" ? reviewing :
         t.name==="set_plan" ? !!handler && !selecting : (actionNames.has(t.name) || t.name==="update_plan") ? selecting :
           !handler || selecting || (hasSkills && t.name==="read")
       ).map(t=>t.name));
@@ -298,24 +325,24 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       await settle();
       if(failure) throw failure;
       // Pi may already have compacted the last assistant message. Use its recorded stop reason.
-      for(let retryIndex=1; !pending && retryIndex<=2 && remaining>0 && budget.calls<budget.limit; retryIndex++) {
+      for(let retryIndex=1; !pending && !submittedReview && retryIndex<=2 && remaining>0 && budget.calls<budget.limit; retryIndex++) {
         const last=session.messages.at(-1);
         const empty=stage!=="reflect" && last?.role==="assistant" &&
           last.stopReason==="stop" && !session.getLastAssistantText()?.trim();
         const failed=last?.role==="assistant" && last.stopReason==="error";
-        const missing=handler && last?.role==="assistant" && last.stopReason==="stop";
+        const missing=(handler || reviewing) && last?.role==="assistant" && last.stopReason==="stop";
         if(!truncated && !empty && !failed && !missing) break;
         noThinking=retryIndex===2;
         const type=truncated?"length_retry":empty?"empty_response_retry":failed?"model_error_retry":"missing_submission_retry";
         log({role,phase,frame,type,retryIndex,thinking:noThinking?false:thinking});
         console.warn(role,phase,type,retryIndex,noThinking?"thinking off":"normal");
         answerOnly=true;
-        if(!selecting && !handler) session.setActiveToolsByName([]);
-        const retry=handler && !selecting ? "Call set_plan with your plan." : selecting
+        if(!selecting && !handler && !reviewing) session.setActiveToolsByName([]);
+        const retry=reviewing ? "Submit your verdict with review_action now." : handler && !selecting ? "Call set_plan with your plan." : selecting
           ? "Your previous generation was truncated. No robot action was executed. Use the current observation to submit one action now. Keep it brief."
           : "Your previous answer was empty or truncated. Return a concise, complete plain-text answer directly. Do not call tools or save it to a file.";
         truncated=false;
-        if(handler && session.messages.at(-1)?.role==="assistant" &&
+        if((handler || reviewing) && session.messages.at(-1)?.role==="assistant" &&
            ["user","toolResult"].includes(session.messages.at(-2)?.role??"")){
           session.agent.state.messages=session.messages.slice(0,-1);
           await continueTurn();
@@ -327,6 +354,14 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
         if(failure) throw failure;
       }
       noThinking=false;
+      if(submittedReview){
+        const review:Review=submittedReview;
+        const text=JSON.stringify(review);
+        log({role,phase,frame,text,review,calls:budget.calls-start});
+        console.log(role,phase,text);
+        return text;
+      }
+      if(reviewing) throw new DecisionError("No review_action submission: "+(session.agent.state.errorMessage || phase));
       if(truncated && !pending) throw new DecisionError(role+" "+phase+" truncated without a complete decision");
       const proposal=pending as Proposal|undefined;
       if (handler && proposal) {

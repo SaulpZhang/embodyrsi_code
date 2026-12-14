@@ -8,3 +8,5 @@ For a reusable procedure, create or update a private Pi skill at skills/<name>/S
 name: <name>
 description: <when to use this procedure>
 ---
+
+Review skills_read against actual outcomes. When present, skill_read_outcomes counts learning episodes with a successful read of each current skill version and wins among those episodes. Reading a skill does not prove it was applied or caused the result. Harder tasks may prompt more reads. Mark unverified lessons as hypotheses. When skill_maintenance_due is true, also audit your private skill catalog for duplication, conflicting guidance and obsolete rules. Read the relevant files before editing. Merge useful procedures, revise mistakes and retire misleading or superseded skills using your native file tools or bash. Preserve unique resources and update references. Do not remove a skill just because it was unused. Decide independently whether changes are warranted and briefly report the evidence for edits or for leaving things unchanged.

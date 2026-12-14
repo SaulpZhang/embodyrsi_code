@@ -30,7 +30,7 @@ def reserve(root, mode, split, dry=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["full", "fixed", "evolving", "solo"])
+    parser.add_argument("mode", choices=["full", "full_task", "full_cta", "full_alternating", "fixed", "evolving", "solo"])
     parser.add_argument("split", choices=PREFIX)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()

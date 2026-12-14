@@ -4,7 +4,10 @@ import {spawn} from "node:child_process";
 import * as pi from "@mariozechner/pi-coding-agent";
 import type {Role} from "./agents.ts";
 
-export type Harness={files:Record<string,string>};
+export type Harness={
+  files:Record<string,string>;
+  skillUsage?:Record<string,{episodes:number;wins:number}>;
+};
 export function restore(old?:any):Harness {
   if(old?.files) {
     const h=structuredClone(old);

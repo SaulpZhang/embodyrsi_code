@@ -1,3 +1,5 @@
+import {blockSize,learners,skillChanges,usageFor} from "./evolution.ts";
+import {interventionLog,reflectionInput,type Intervention} from "./reviews.ts";
 import {normalizeSkillNames} from "./skill-names.ts";
 import {snapshot} from "./native.ts";
 import {chownSync,readdirSync,lstatSync} from "node:fs";
@@ -39,7 +41,10 @@ if (test || (!process.env.EMBODY_CONFIG && !process.env.EMBODY_ATTEMPT)) {
 
 async function episode(index:number) {
   const started=performance.now();
-  const learn = !offline && !cfg.frozenEval && cfg.split === "train" && cfg.mode !== "fixed";
+  const legacy=process.env.EMBODY_LEGACY_REVIEW==="1";
+  const active=learners(cfg.mode,cfg.split,offline || cfg.frozenEval,index);
+  const learn=active.length>0;
+  const maintenance=learn && (index+1)%blockSize===0;
   const group = "runs/" + cfg.name + "/" + (cfg.mode === "solo" ? "full" : cfg.mode);
   const batchId=!test && cfg.count===1 ? process.env.EMBODY_ATTEMPT : undefined;
   if(batchId && !/^[0-9a-f-]{36}$/.test(batchId)) throw Error("Invalid attempt id");
@@ -53,16 +58,23 @@ async function episode(index:number) {
   const notes = {TASK:restore(initial?.TASK),CTA:restore(initial?.CTA)};
   console.log("Episode", dir);
   const record = episodeRecorder(dir);
-  record({index, split:cfg.split, mode:cfg.mode, task:cfg.TASK.id, cta:cfg.CTA?.id,
+  const interventions:Intervention[]=[];
+  const readSkills={TASK:new Set<string>(),CTA:new Set<string>()};
+  const logAgent=(event:object)=>{
+    record(event);
+    if("skillRead" in event && typeof event.skillRead==="string" && "role" in event &&
+       (event.role==="TASK" || event.role==="CTA")) readSkills[event.role].add(event.skillRead);
+  };
+  record({index, learners:active,skillMaintenance:maintenance,split:cfg.split, mode:cfg.mode, task:cfg.TASK.id, cta:cfg.CTA?.id,
     inputFiles:Object.fromEntries(Object.entries(notes).map(([k,v])=>[k,Object.keys(v.files)])), maxSteps:cfg.steps, maxCalls:Number.isFinite(cfg.calls)?cfg.calls:"unlimited"});
   const history:View[]=[];
   const budget={calls:0,tokens:0,limit:cfg.calls};
   const agents = {
-    TASK:offline ? undefined : await mind("TASK",cfg,notes.TASK,dir,history,learn,budget,record),
-    CTA:!offline && cfg.CTA ? await mind("CTA",cfg,notes.CTA,dir,history,learn,budget,record) : undefined
+    TASK:offline ? undefined : await mind("TASK",cfg,notes.TASK,dir,history,active.includes("TASK"),budget,logAgent),
+    CTA:!offline && cfg.CTA ? await mind("CTA",cfg,notes.CTA,dir,history,active.includes("CTA"),budget,logAgent) : undefined
   };
   let steps=0;
-  let reserve=learn ? (agents.CTA?2:1) : 0;
+  let reserve=active.length;
   const left=()=>budget.limit-budget.calls-reserve;
   const ask:Ask=(role,phase,input,frame,hold=0,update)=>agents[role]!.ask(phase,input,frame,left()-hold,update);
 
@@ -116,7 +128,7 @@ async function episode(index:number) {
       history.push(next);
       return next;
     };
-    const flow={ask,critic:!!agents.CTA,log:record,execute};
+    const flow={ask,history,critic:!!agents.CTA,log:record,execute};
     const perStep=agents.CTA?3:2;
     if(!offline && left()<(agents.CTA?6:3)) throw Error("Insufficient MAX_CALLS for planning and one step");
     let globalPlan=offline?"":await plan(flow,view());
@@ -125,6 +137,11 @@ async function episode(index:number) {
       const decision=offline?{action:state.commands.find(c=>c.startsWith("go to "))!,plan:globalPlan}:await choose(flow,view(),globalPlan);
       globalPlan=decision.plan;
       if(offline) await execute(decision.action);
+      if(agents.CTA && "originalCommand" in decision) {
+        interventions.push({step:steps,original_proposal:decision.originalCommand,review:decision.review,
+          final_action:decision.action,action_changed:decision.correctionCandidate,
+          before:history[steps-1],after:history[steps]});
+      }
       record({before,...decision,...goalProgress(state),after:state.frame,success:state.success,errorMessage:state.errorMessage,won:state.won});
       if(offline) {
         assert(state.success);
@@ -132,14 +149,22 @@ async function episode(index:number) {
       }
     }
     child.stdin.end();
+    const reviews=interventionLog(interventions,state.won);
+    if(agents.CTA && !legacy) writeFileSync(dir+"/interventions.json",JSON.stringify(reviews,null,2));
     if (learn) {
-      const updated=notes;
-      for(const role of ["TASK","CTA"] as const) {
-        if(!agents[role]) continue;
+      // mind() materializes temporary defaults even for a frozen peer. Only
+      // promote files from the roles that are learning on this manifest index.
+      const updated={TASK:restore(initial?.TASK),CTA:restore(initial?.CTA)};
+      for(const role of active) {
         reserve--;
+        const usage=usageFor(notes[role],readSkills[role],state.won);
         try {
           await ask(role,"reflect",{...goalProgress(state),previous,plan:globalPlan,won:state.won,
-            success:state.success,errorMessage:state.errorMessage,steps,trajectory:history.map(x=>[x.previous,x.success,x.held])},state.frame);
+            success:state.success,errorMessage:state.errorMessage,steps,
+            ...(legacy?{}:{skill_maintenance_due:maintenance,skills_read:[...readSkills[role]],
+              ...(maintenance?{skill_read_outcomes:usage}:{})}),
+            ...(role==="CTA" && !legacy ? {interventions:reflectionInput(reviews)} :
+              {trajectory:history.map(x=>[x.previous,x.success,x.held])})},state.frame);
           updated[role]=snapshot(role);
         } catch(error) {
           if(!(error instanceof DecisionError) && !(error instanceof Error && error.message==="Workspace exceeds 64 MiB")) throw error;
@@ -153,6 +178,11 @@ async function episode(index:number) {
           const type=change.reason ? "skill_name_warning" : "skill_directory_renamed";
           record({role,phase:"reflect",type,...change});
           console.log(role,type,JSON.stringify(change));
+        }
+        if(!legacy){
+          const retained=Object.entries(usage).filter(([path])=>notes[role].files[path]===updated[role].files[path]);
+          if(retained.length) updated[role].skillUsage=Object.fromEntries(retained);
+          record({type:"skill_changes",role,maintenance,...skillChanges(notes[role],updated[role])});
         }
         materialize(dir+"/"+role+"/next",updated[role]);
       }

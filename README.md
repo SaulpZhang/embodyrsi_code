@@ -14,7 +14,7 @@
 每回合各自调用 Pi Coding Agent SDK 0.73.1 的 createAgentSession。会话、提示、记忆、辅助代码和技能互相独立。两个实例串行访问同一个三维机器人。只有调度器能把 Task 最终确定的动作交给 Python 环境。
 
 1. Task 查看首帧和任务，提出全局计划。CTA 审查，Task 可以根据建议修改。最终计划进入后续动作提示。
-2. full 模式下，初始计划和每步动作各交给 CTA 审查一次。独立 PASS 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
+2. 所有双 Agent 模式下，初始计划和每步动作各交给 CTA 审查一次。CTA 调用 `review_action` 提交结果。`PASS` 直接采用原结果。收到建议时，调度器将建议、原提议、最新计划及当前观察写入 Task 的同一 Pi 会话并重新推理。Task 的新决定直接生效，允许维持原选择。每步只执行一次环境动作。
 3. 训练回合结束后各自决定是否更新工作区。记忆和工具可按需修改。两者完成后原子替换组内 harness.json。评估允许回合内临时记忆，禁止创建持久工具，不写回训练检查点。模型权重保持不变。
 
 ## 三维动作工具与超时
@@ -38,9 +38,9 @@ Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 
 ## 配置与结果
 
 - 正式运行、smoke 和 offline 强制读取根目录 .env。TASK 和 CTA 的 MODEL、BASE_URL、API_KEY、THINKING 分别设置。默认均为 Qwen/Qwen3.5-9B 和 http://localhost:8000/v1，密钥为空。Pi 以 EMPTY 作 SDK 占位值。THINKING 对应 vLLM 的 enable_thinking，其他服务可删掉这行。需要支持流式 Chat Completions、图片和工具调用。
-- MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，solo 在评估时移除 CTA 并复用同名 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。Docker 单独运行时，EXPERIMENT 可指定已有源实验以读取 harness，输出自动写入新目录。
+- MODE=fixed 只用初始 Task，evolving 只演化 Task，full 两角色共同练习，full_task 仅更新 Task，full_cta 仅更新 CTA，full_alternating 每 20 个训练任务交替更新，solo 在评估时移除 CTA 并复用 full 的 Task。SPLIT=train 练习，valid_seen 和 valid_unseen 冻结评估。Docker 单独运行时，EXPERIMENT 可指定已有源实验以读取 harness，输出自动写入新目录。
 - 官方任务路径排序后用种子 42 打乱，排除切片和移动容器。START 从 0 开始，连续跑 EPISODES 个任务，重新运行需自行调整 START。使用官方目标判定。可交互动作借助可见物体类别、编号和属性，属于带交互提示的视觉实验。
-- Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供 alfworld_action 工具。空白的规划或审查也会仅用文本重试一次。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
+- Task 和 CTA 的常规推理请求使用 MAX_OUTPUT_TOKENS=12288、TEMPERATURE=0.7、REPETITION_PENALTY=1.05。vLLM 按实际剩余上下文进一步收紧上限。若 length 截断且缺少有效结果，在同一会话重试一次，动作重试只提供 alfworld_action 工具。新实验的 CTA 在规划和动作审核阶段通过 review_action 提交，空白或截断时按后文的单次决策重试策略处理。思考、正文和工具调用共用该额度。Pi 自动压缩的内部摘要请求沿用 SDK 自身的摘要预算。
 - MAX_STEPS 控制环境步数，MAX_CALLS 控制两者合计模型轮数，包含工具续答和反思。MAX_CALLS=unlimited 同时取消回合和单次提示的模型调用次数限制。配置正整数时单次提示最多 4 次调用，最后一次要求直接回答。当前默认每任务最多 50 步，模型调用不限次。两个 Pi 会话各自开启原生自动压缩。32,768 token 窗口下，超过 24,576 tokens 时触发，目标保留最近约 8,192 tokens 的原文，更早的历史生成摘要。原始消息和图片保存在各自的 sessions/，可用工具回查。events.jsonl 分角色保存 compaction_start、compaction_end，成功时 result.summary 是摘要。Pi 内部摘要请求独立于常规 Agent 调用，未计入 MAX_CALLS 和汇总 tokens。各组实际 token 数可能不同。
 - runs/实验名/组名/ 中每次运行独立保存 PNG、events.jsonl 和训练更新。correctionCandidate 仅标识干预后动作发生变化，不代表纠错有效。won 是目标是否达成。smoke 使用 full、train、2 步和 32 次调用上限，不覆盖正式策略。
 
@@ -82,7 +82,7 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 ## 完整对话轨迹
 
-每个任务的 TASK/trajectory.json 和 CTA/trajectory.json 分别保存该角色的一条连续轨迹。只创建实际启用的角色。顶层 tools 为完整函数定义，messages 从 system 开始，按发生顺序保存 user、assistant、tool。每轮可选环境命令见 user 中的 commands。图片路径相对于 JSON 文件。上下文压缩不会删除旧轮次，压缩请求和实际每次下发的工具子集可在 completions/ 里查看。每次 Pi 结束一轮推理和关闭会话时原子更新。
+每个任务的 TASK/trajectory.json 和 CTA/trajectory.json 分别保存该角色的一条连续轨迹。只创建实际启用的角色。顶层 tools 为完整函数定义，messages 从 system 开始，按发生顺序保存 user、assistant、tool。TASK 初始 user 和后续工具结果中的 commands、CTA 审核输入中的 available_commands 都是当前可选命令。图片路径相对于 JSON 文件。上下文压缩不会删除旧轮次，压缩请求和实际每次下发的工具子集可在 completions/ 里查看。每次 Pi 结束一轮推理和关闭会话时原子更新。
 
 旧版 Fixed 实验若在实验目录提供由相同版本的 Pi、提示词和工具构造的 trajectory-template.json（tools 和仅含 system 的 messages），export_chat.py 会按该模板还原 TASK/trajectory.json。系统提示与工具是重建值，历史会话中的原始消息保留。无模板时仍输出 chat-*.json。
 
@@ -111,6 +111,9 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 ```bash
 ./eval_train.sh full
+./eval_train.sh full_task
+./eval_train.sh full_cta
+./eval_train.sh full_alternating
 ./eval_train.sh evolving
 ./eval_seen.sh full <训练实验目录名>
 ./eval_unseen.sh fixed
@@ -124,7 +127,7 @@ A6000 在宿主机执行相同的 `./eval_train.sh full`，也可显式使用 `.
 
 抽样固定种子 42，每轮每个尚有配额的类别各取一个，打乱轮内顺序。优先覆盖新场景、该类较少访问的场景和目标物体，再平衡场景与容器。每种任务、物体、容器和场景组合先取一个 trial，组合耗尽后再从剩余 trial 取样。同一数据版本和配额下，各模式共用相同顺序。增加配额时保留原序列前缀。恢复以已保存的 tasks.json 为准。
 
-新建的 ./eval_train.sh 实验在全部训练任务提交后自动跑一次完整 valid_unseen，沿用原模式、同一实验目录和同一个 SwanLab run。full 和 evolving 使用训练最后提交的 Harness，fixed 使用初始配置，solo 使用指定的训练检查点。评测阶段冻结演进。train 和 test 的 successes、success_rate 分别按各自启动的任务次数计数。./eval_seen.sh 和 ./eval_unseen.sh 仍可单独启动。
+新建的 ./eval_train.sh 实验在全部训练任务提交后自动跑一次完整 valid_unseen，沿用原模式、同一实验目录和同一个 SwanLab run。双 Agent 模式和 evolving 使用训练最后提交的 Harness，fixed 使用初始配置，solo 使用指定的训练检查点。评测阶段冻结演进。train 和 test 的 successes、success_rate 分别按各自启动的任务次数计数。./eval_seen.sh 和 ./eval_unseen.sh 仍可单独启动。
 
 训练进度保存在 state.json，评测清单、进度和日志保存在 valid_unseen/ 下。两个阶段的轨迹按 split 区分。任一阶段中断都使用 ./resume.sh <当前目录名> 恢复，评测中断时直接从未提交的评测任务继续。旧快照按其原始流程恢复。
 
@@ -137,6 +140,31 @@ A6000 在宿主机执行相同的 `./eval_train.sh full`，也可显式使用 `.
 state.json 的 next 为下一任务的零基索引。每轮保存结果和训练快照后原子更新进度，正常失败也算完成。异常退出会暂停批次。重新运行 resume.sh 从最近提交的 updated.json 或初始副本重建工作区，丢弃未提交更新，重跑中断任务。重试单独保存日志，所有已启动尝试计入分母。最后一轮已提交但上报中断时，恢复只补指标。运行 tests/cci_resume.sh 可在独立临时目录模拟进程退出和恢复，使用真实沙箱，无需模型。
 
 旧实验缺少快照。先确认原进程已退出，再用 ./resume.sh <目录名> --adopt-current --dry-run 查看恢复索引。接受当前代码、提示词和配置后去掉 --dry-run 执行一次，之后使用普通恢复命令。旧实验必须保留原 tasks.json、历史任务目录和在线指标记录。恢复训练不会还原任务内模型上下文或仿真器状态。
+
+### 双 Agent 的审核、复盘和演进
+
+| 训练命令 | 参与决策 | 可以更新 Harness |
+|---|---|---|
+| `./eval_train.sh full` | TASK、CTA | 两者 |
+| `./eval_train.sh full_task` | TASK、CTA | TASK |
+| `./eval_train.sh full_cta` | TASK、CTA | CTA |
+| `./eval_train.sh full_alternating` | TASK、CTA | 索引 0–19 更新 TASK，20–39 更新 CTA，之后重复 |
+| `./eval_train.sh evolving` | TASK | TASK |
+| `./eval_train.sh fixed` | TASK | 无 |
+
+交替轮次由清单索引计算，恢复和任务重试沿用相同分工。默认 140 个训练任务分成 7 组，TASK 占 80 个，CTA 占 60 个。冻结角色仍可读取自己的经验，在工作区的临时修改不会写进下一任务。独立评测和训练后自动进行的 valid_unseen 全部冻结，后者仍复用训练的 SwanLab Run。可以用 `./eval_seen.sh full_task <训练目录名>` 或 `./eval_unseen.sh full <训练目录名>` 评估双角色检查点。旧实验普通恢复使用启动快照，旧版显式修复仍使用原文本审核方式。
+
+CTA 收到 task、current_state、executed_count、executed_history、available_commands、pending_proposal 和 global_plan。最近 8 步执行记录只包含环境实际执行的命令和各自结果，初始观察不算一步。更早的记录可用 history 查询。每次计划与动作审核都用 review_action 提交一次。通过只填 `{"decision":"PASS"}`。建议格式如下。
+
+```json
+{"decision":"SUGGEST","problem":"Missing wash step","evidence":"The object was picked up and has not been washed.","suggestion":"Wash it at the sink before placement."}
+```
+
+TASK 收到建议后重新决策，仍可保留原动作。每个完成的双角色任务目录下的 interventions.json 按步记录原命令、审核、最终动作、目标进度、动作结果、后续连续相同行为次数及任务结果。UNAVAILABLE 表示审核失败后沿用提议。CTA 反思收到按步压缩的记录，完整建议和反馈可用 history(index=步号) 查看。动作变化和进度变化都不能证明因果关系。
+
+每个可更新的角色收到本任务成功读取的 Skill 列表。每 20 个训练任务，在常规反思中提醒当前可更新角色检查重复、冲突和过时的 Skill，自主决定合并、修改或淘汰。skillUsage 随角色检查点记录当前版本在可更新任务中被读取的任务数及其中的成功数，同一步骤多次读取不会重复计算。正文修改或移除后清除旧版本计数。技能读取不表示实际采纳。events.jsonl 的 skill_changes 记录新增、修改和移除的 SKILL.md。没有额外评测门槛或基于成绩的回滚。
+
+`bash tests/cci_evolution.sh` 在隔离目录验证三种分工、临时写入、反思和冻结评测。使用模拟模型与环境，不上传指标。
 
 ### Skill 读取与旧实验恢复
 

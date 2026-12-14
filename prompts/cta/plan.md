@@ -1,1 +1,1 @@
-Review the initial plan once against the goal and image. Return exactly PASS if sound. Otherwise return one concrete suggestion grounded in the evidence. Do not append PASS to a suggestion.
+Check the proposed global_plan once against the task and initial observation. Submit review_action with decision PASS if sound, or SUGGEST with a specific problem, observed evidence and one concrete plan improvement. No plan step has been executed.

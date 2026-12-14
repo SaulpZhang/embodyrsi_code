@@ -14,13 +14,16 @@ usage() {
 Usage: ./$entry [--dry-run] MODE [EXPERIMENT | CHECKPOINT.json] [--per-type N]
   --per-type N  Train only. Positive integer overriding TRAIN_TASKS_PER_TYPE (default 20).
   full      TASK + CTA from runs/EXPERIMENT/full/harness.json
+  full_task         TASK + CTA, only TASK learns
+  full_cta          TASK + CTA, only CTA learns
+  full_alternating  TASK + CTA, switch learner every 20 training tasks, TASK first
   solo      TASK only from a full checkpoint
   evolving  TASK only from runs/EXPERIMENT/evolving/harness.json
   fixed     TASK baseline without a checkpoint
 A file can be harness.json or a training episode's updated.json.
 Train uses up to N trials per type. Evaluation uses the full split.
 Train automatically runs frozen valid_unseen in the same experiment after the last task.
-On train, full and evolving update their own harness after each episode.
+Training modes update the active roles after each episode.
 Omit the checkpoint for fresh training. A supplied checkpoint seeds a new run
 from task 0. fixed and solo stay frozen, as do valid_seen and valid_unseen.
 HELP
@@ -45,7 +48,7 @@ set -- "${positional[@]}"
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
   fixed) [[ $# == 1 ]] || die "fixed takes no harness" ;;
-  full|solo|evolving)
+  full|full_task|full_cta|full_alternating|solo|evolving)
     if [[ $split == train && $1 != solo && $# == 1 ]]; then
       : # Start training without a seed checkpoint.
     elif [[ $# != 2 || -z ${2:-} ]]; then
@@ -55,7 +58,7 @@ case ${1:-} in
 esac
 mode=$1
 frozen=true
-if [[ $split == train && ( $mode == full || $mode == evolving ) ]]; then
+if [[ $split == train && $mode != fixed && $mode != solo ]]; then
   frozen=false
 fi
 group=$mode
@@ -65,6 +68,13 @@ src=''
 if [[ $mode != fixed && $# == 2 ]]; then
   if [[ $2 =~ ^[a-zA-Z0-9_-]+$ ]]; then
     src="$root/runs/$2/$group/harness.json"
+    # A dual-agent checkpoint can seed any dual mode or a solo evaluation.
+    if [[ ! -f $src && ( $mode == full* || $mode == solo ) ]]; then
+      for other in full full_task full_cta full_alternating; do
+        candidate="$root/runs/$2/$other/harness.json"
+        if [[ -f $candidate ]]; then src=$candidate; break; fi
+      done
+    fi
   else
     src=$(realpath -e -- "$2") || die "Checkpoint not found: $2"
   fi
@@ -104,7 +114,7 @@ tmp = Path(tmp)
 if source:
     raw = Path(source).read_bytes()
     h = json.loads(raw)
-    for role in (['TASK','CTA'] if mode == 'full' else ['TASK']):
+    for role in (['TASK','CTA'] if mode in ('full','full_task','full_cta','full_alternating') else ['TASK']):
         if not isinstance(h, dict) or role not in h:
             raise SystemExit(f'Missing {role} in checkpoint')
         item = h[role]

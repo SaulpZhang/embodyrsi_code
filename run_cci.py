@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path.cwd()
+DUAL_MODES = {'full', 'full_task', 'full_cta', 'full_alternating'}
 def check(ok, msg):
     if not ok:
         raise SystemExit(msg)
@@ -277,7 +278,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             'Incompatible resilience runner')
         for name, sha in original.items():
             check(digest(out/'runner/code/src'/name)==sha, 'Incompatible resilience snapshot: '+name)
-        files = {name:digest(ROOT/'code/src'/name) for name in original}
+        files = {name:digest(ROOT/'code/src'/name) for name in (*original,'reviews.ts','evolution.ts')}
         patch = dict(runner=digest(Path(__file__)), files=files)
         print('Resilience recovery override', patch, flush=True)
     if context_fix:
@@ -304,7 +305,8 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
             }
             for path, sha in originals.items():
                 check(digest(out/'runner'/path)==sha, 'Incompatible skill prompt snapshot: '+path)
-            files['agents.ts']=digest(ROOT/'code/src/agents.ts')
+            for name in ('agents.ts','reviews.ts','evolution.ts'):
+                files[name]=digest(ROOT/'code/src'/name)
             patch['prompts']={path:digest(ROOT/path) for path in originals if path.startswith('prompts/')}
         print('Context and THOR recovery override', patch, flush=True)
     if thor_fix:
@@ -319,7 +321,7 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
     print(out.name, 'next index', i,'of',len(tasks),'mode',cfg['MODE'],'split',cfg['SPLIT'],flush=True)
     if seed.exists():
         h=read(seed)
-        check('TASK' in h and (cfg['MODE']!='full' or 'CTA' in h),'Incomplete checkpoint')
+        check('TASK' in h and (cfg['MODE'] not in DUAL_MODES or 'CTA' in h),'Incomplete checkpoint')
     original = cfg['EXPERIMENT']
     suffix = re.fullmatch(re.escape(original) + r'_retry_([1-9]\d*)', out.name)
     check(out.name == original or (meta.get('numbered_retries') and suffix), 'Experiment directory name changed')
@@ -368,10 +370,12 @@ def run(out, dry, guard, thor_fix=False, context_fix=False, skill_read=False, re
         (tmp/'runs').symlink_to(out.parent)
         shutil.copyfile(ROOT/'.env',tmp/'.env')
         for k in ('HOST_UID','HOST_GID','EMBODY_ATTEMPT','EMBODY_UNSEEN_MANIFEST'): os.environ.pop(k,None)
+        # Explicit legacy overlays still use the archived text review contract.
+        os.environ.update(EMBODY_LEGACY_REVIEW='1' if resilience_fix or skill_read else '0')
         os.environ.update(HOME=temp,TMPDIR=temp,
             EMBODY_CONFIG=str(tmp/'settings.json'),EMBODY_SWAN_KEY=str(key),EMBODY_SWAN_ID=meta['swan_id'])
         if pending:
-            slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE']=='full' else ['TASK'])
+            slot,display=allocate(tmp,['TASK','CTA'] if cfg['MODE'] in DUAL_MODES else ['TASK'])
         # The Docker coordinator needs root for the private agent boxes.
         # Give the host user live access to logs without walking old trajectories.
         owner = os.environ.get('EMBODY_DOCKER_OWNER')
