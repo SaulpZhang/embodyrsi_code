@@ -23,7 +23,7 @@ Task 在 propose 和 decide 阶段通过 Pi Function Calling 提交动作。alfw
 
 set_plan 用于初始规划和初次审核后的修订。propose 和 decide 通过独立的 update_plan 提交完整计划和非空 reason，再调用 alfworld_action。两种计划工具使用相同的 plan 结构（subgoals 数组、currentFocus 字符串、observedConstraints 数组）。原始 Goal 由环境提供。计划更新不计环境步数，提议时更新会传给 CTA，最终决策时更新会传给后续步骤和复盘。每个任务的 TASK/PLAN.md 保存最新版本，events.jsonl 保存变更历史，history 可查。计划不进入 harness，任务级重试重新规划。旧实验默认使用原 runner 快照。
 
-Task 初始 user 消息包含任务、首帧与规划指令。set_plan 保存计划，不计环境步数。之后由 Pi 从 tool 结果继续推理。alfworld_action 执行一次动作后返回 executed=true、success、feedback、errorMessage、held、commands、plan、won、done 和对应 RGB。执行失败也计一步。Full 模式下 CTA 提出建议时先返回 executed=false 和 advice，不消耗环境步数。Task 再次调用后直接执行。新观测和图片放在同一条 tool 消息中，目标服务须支持多模态工具结果。训练反思与独立 CTA 审查仍有自己的提示。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
+Task 初始 user 消息包含任务、首帧与规划指令。set_plan 保存计划，不计环境步数。之后由 Pi 从 tool 结果继续推理。alfworld_action 执行一次动作后返回 executed=true、success、feedback、errorMessage、held、commands、plan、won、done 和对应 RGB。执行失败也计一步。Full 模式下 CTA 对动作提出建议时，alfworld_action 在 advice 前返回 source=CTA、notice、executed=false 和执行前的 won，不消耗环境步数。提示词位于 prompts/task/cta_notice.md。Task 可接受、修改或拒绝建议，遇到冲突优先依据实际环境证据，只有 won=true 才确认任务完成。Task 再次调用后直接执行。新观测和图片放在同一条 tool 消息中，目标服务须支持多模态工具结果。训练反思与独立 CTA 审查仍有自己的提示。重复或无效的辅助工具请求会让动作阶段切换为只允许动作工具。模型端需支持 tool_choice=required 和并行调用关闭。
 
 Agent 推理与 Pi 压缩没有项目级 5 分钟倒计时。环境观测保留 180 秒等待限制。传输层和推理服务仍可能报告异常或超时。之前实验的 snapshot 是历史代码副本，旧版恢复脚本不会自动使用本次修改。
 

@@ -8,7 +8,7 @@ import { toolsFor, restore, materialize } from "./harness.ts";
 import { config, mind } from "./agents.ts";
 
 const root=mkdtempSync((process.env.TMPDIR||"/tmp")+"/embody-");
-const view={goal_conditions_met:0,goal_conditions_total:3,frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
+const view={goal_conditions_met:0,goal_conditions_total:3,won:false,frame:"0000.png",instruction:"Find a mug",held:[],success:true,previous:"",
   commands:["go to desk 1","go to shelf 1"]};
 const calls:string[]=[];
 const pass=JSON.stringify({decision:"PASS"});
@@ -325,7 +325,28 @@ try {
     assert.deepEqual(next.map((m:any)=>m.role),["system","user",...Array(4).fill(["assistant","tool"]).flat()]);
     assert.equal(next.at(-1).content[1].type,"image_url");
     assert(next.at(-1).content[0].text.includes("ARRIVED"));
-    assert.equal(JSON.parse(next[5].content).executed,false);
+    // Check the actual Pi request that follows a held alfworld_action.
+    const heldTurn=JSON.parse(payloads[3]);
+    const response=heldTurn.at(-1);
+    const call=heldTurn.at(-2).tool_calls[0];
+    assert.equal(call.function.name,"alfworld_action");
+    assert.equal(response.role,"tool");
+    assert.equal(response.tool_call_id,call.id);
+    const held=JSON.parse(response.content);
+    assert.deepEqual(held,JSON.parse(next[5].content));
+    assert.equal(held.executed,false);
+    assert.equal(held.won,false);
+    assert.equal(held.source,"CTA");
+    assert.equal(held.notice,readFileSync("prompts/task/cta_notice.md","utf8").trim());
+    assert.match(held.notice,/accept, modify, or reject/i);
+    assert.match(held.notice,/prioritize the environment evidence/i);
+    assert(Object.keys(held).indexOf("notice")<Object.keys(held).indexOf("advice"));
+    assert.equal(held.advice.decision,"SUGGEST");
+    assert.equal(held.advice.suggestion,"CHECK_RIGHT_MARKER");
+    const executedData=JSON.parse(next.at(-1).content[0].text);
+    assert.equal(executedData.executed,true);
+    assert(!("notice" in executedData || "source" in executedData || "advice" in executedData));
+    console.log("PASS optional CTA notice, pre-action won and matching tool ID only on held action");
     // Actual Pi request bodies: initial Task, CTA review, held proposal, new observation, next CTA.
     for(const [msg,met] of [[next[1],0],[JSON.parse(payloads[2]).at(-1),0],[next[5],0],
                            [next.at(-1),1],[JSON.parse(payloads[6]).at(-1),1]] as const) {

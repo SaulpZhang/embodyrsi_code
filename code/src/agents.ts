@@ -68,6 +68,10 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if(!templates[phase]) throw Error("Missing prompt: "+role+"/"+phase);
     return templates[phase];
   };
+  // Identify advice before its text, also on a retry after context compaction.
+  const labelAdvice=(stage:string|undefined,data:object)=>
+    role==="TASK" && stage==="decide" && "advice" in data && process.env.EMBODY_LEGACY_REVIEW!=="1"
+      ? {source:"CTA",notice:prompt("cta_notice"),...data} : data;
   const cwd = resolve(dir,role);
   if(!Object.hasOwn(h.files,"AGENTS.md")) h.files["AGENTS.md"]=Buffer.from("# Private notes\n").toString("base64");
   materialize(cwd+"/initial",h);
@@ -117,7 +121,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       const result=await handler(proposal);
       const data=result.data as {phase?:string};
       const format=data.phase && data.phase!=="done"?prompt(data.phase):undefined;
-      return [{type:"text" as const,text:JSON.stringify({...data,format})},...(result.frame?[image(result.frame)]:[])];
+      return [{type:"text" as const,text:JSON.stringify({...labelAdvice(data.phase,data),format})},...(result.frame?[image(result.frame)]:[])];
     } catch(e){
       // Pi normally feeds tool exceptions back to the model. Never retry a
       // possibly executed simulator command or swallow a failed CTA request.
@@ -296,6 +300,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     dispose:()=>{flushTranscript();session.dispose();return trace.close();},
     async ask(stage:string,input:object,frame:string|undefined,allowance:number,onSubmit?:Submit) {
       phase=stage;
+      input=labelAdvice(stage,input);
       noThinking=false;
       latestPlan=undefined;
       handler=onSubmit;

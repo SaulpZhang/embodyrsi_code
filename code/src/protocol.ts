@@ -81,7 +81,7 @@ export async function choose(flow:Flow,view:View,plan:string) {
             advice=result.advice;
             dialogue.push({proposal,...result});
             log({frame:view.frame,round:1,plan,proposal,...result});
-            if(advice!=="PASS") return {data:{...goalProgress(view),phase:"decide",executed:false,
+            if(advice!=="PASS") return {data:{...goalProgress(view),phase:"decide",executed:false,won:view.won??null,
               proposal:assessment?{command:p.command,reason:p.reason}:proposal,
               advice:assessment??advice,plan,commands:view.commands}};
           }
