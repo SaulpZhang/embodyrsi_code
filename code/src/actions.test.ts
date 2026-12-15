@@ -38,7 +38,8 @@ await choose({
   critic:false,log:()=>{},execute:async()=>next,
   ask:async(_role,_phase,_input,_frame,_hold,submit)=>{
     const result=await submit!({command:"open fridge 1",reason:"",callId:"blocked"});
-    assert.deepEqual(result.data,{...next,executed:true,phase:"propose",plan:"find mug"});
+    const {success,...observation}=next;
+    assert.deepEqual(result.data,{...observation,action_success:false,executed:true,phase:"propose",plan:"find mug"});
     return "";
   }
 },history[0],"find mug");

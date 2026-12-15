@@ -13,6 +13,12 @@ export type Ask = (role:Role,phase:string,input:object,frame?:string,hold?:numbe
 type Flow = {ask:Ask; history?:View[]; critic:boolean; log:(e:object)=>void; execute:(action:string)=>Promise<View>};
 // Only errors identified at the model boundary may bypass a review.
 export class DecisionError extends Error {}
+// Preserve the original schema when applying a recovery patch to an old runner.
+function agentObservation(view:View) {
+  if(process.env.EMBODY_LEGACY_REVIEW==="1") return view;
+  const {success,...observation}=view;
+  return {...observation,action_success:success};
+}
 async function review(flow:Flow,view:View,plan:string,hold:number,p?:Proposal) {
   const phase=p?"review":"plan";
   const frame=view.frame;
@@ -59,8 +65,8 @@ export async function plan(flow:Flow,view:View) {
     }
     return {data:{...goalProgress(view),phase:"propose",plan,commands:view.commands}};
   };
-  await ask("TASK","plan",view,view.frame,hold+(critic?2:0),submit(true));
-  if(advice!=="PASS") await ask("TASK","revise",{...view,plan,advice:planReview??advice},view.frame,hold,submit(false));
+  await ask("TASK","plan",agentObservation(view),view.frame,hold+(critic?2:0),submit(true));
+  if(advice!=="PASS") await ask("TASK","revise",{...agentObservation(view),plan,advice:planReview??advice},view.frame,hold,submit(false));
   return plan;
 }
 
@@ -90,7 +96,7 @@ export async function choose(flow:Flow,view:View,plan:string) {
       if(action!==undefined) throw Error("Already executed this step");
       action=p.command;
       const next=await execute(action);
-      return {data:{...next,executed:true,phase:next.done?"done":"propose",plan},frame:next.frame};
+      return {data:{...agentObservation(next),executed:true,phase:next.done?"done":"propose",plan},frame:next.frame};
     };
     handle.updatePlan=(next,reason)=>{
       if(next===plan) return;
@@ -99,8 +105,8 @@ export async function choose(flow:Flow,view:View,plan:string) {
     };
     return handle;
   };
-  await ask("TASK","propose",{...view,plan},view.frame,critic?2:0,submit("propose"));
-  if(advice!=="PASS") await ask("TASK","decide",{...view,plan,proposal,advice:assessment??advice},view.frame,0,submit("decide"));
+  await ask("TASK","propose",{...agentObservation(view),plan},view.frame,critic?2:0,submit("propose"));
+  if(advice!=="PASS") await ask("TASK","decide",{...agentObservation(view),plan,proposal,advice:assessment??advice},view.frame,0,submit("decide"));
   if(action===undefined) throw Error("Missing execution");
   return {proposal,dialogue,action,plan,originalCommand:first,review:assessment,correctionCandidate:action!==first};
 }

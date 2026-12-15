@@ -160,7 +160,7 @@ async function episode(index:number) {
         const usage=usageFor(notes[role],readSkills[role],state.won);
         try {
           await ask(role,"reflect",{...goalProgress(state),previous,plan:globalPlan,won:state.won,
-            success:state.success,errorMessage:state.errorMessage,steps,
+            ...(legacy?{success:state.success}:{action_success:state.success}),errorMessage:state.errorMessage,steps,
             ...(legacy?{}:{skill_maintenance_due:maintenance,skills_read:[...readSkills[role]],
               ...(maintenance?{skill_read_outcomes:usage}:{})}),
             ...(role==="CTA" && !legacy ? {interventions:reflectionInput(reviews)} :

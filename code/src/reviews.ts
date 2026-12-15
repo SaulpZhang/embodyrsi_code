@@ -37,7 +37,7 @@ export function reviewTool(save:(review:Review)=>void):ToolDefinition {
 }
 
 function outcome(v:View,step:number) {
-  return {step,command:v.previous,success:v.success,feedback:v.feedback,error:v.errorMessage,
+  return {step,command:v.previous,action_success:v.success,feedback:v.feedback,error:v.errorMessage,
     held:v.held,...goalProgress(v),won:v.won};
 }
 
@@ -85,7 +85,7 @@ export function reflectionInput(records:ReturnType<typeof interventionLog>) {
     return {step:r.step,original:clip(r.original_proposal,90),decision:v.decision,
       ...("suggestion" in v ? {problem:clip(v.problem,64),evidence:clip(v.evidence,80),
         suggestion:clip(v.suggestion,100)}:{}),
-      changed:r.action_changed,executed:clip(r.final_action,90),success:r.success,
+      changed:r.action_changed,executed:clip(r.final_action,90),action_success:r.success,
       outcome:clip(r.error||r.feedback||"",80),
       progress:[r.progress_before,r.progress_after,r.total],repeats:r.subsequent_repeated_actions};
   });

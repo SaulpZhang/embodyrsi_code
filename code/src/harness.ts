@@ -21,8 +21,10 @@ export function toolsFor(dir:string,history:View[],role:Role) {
       const planning=events.filter(e=>e.planningRound||e.globalPlan);
       const observations=history.map((view,i)=>{
         const {frame,previous,held,success,feedback,errorMessage}=view;
-        const decision=events.find(e=>e.after===frame);
-        return {i,previous,held,success,feedback,errorMessage,...goalProgress(view),decision,reviews:events.filter(e=>e.frame===frame&&e.round)};
+        const event=events.find(e=>e.after===frame);
+        const {success:action_success,...fields}=event??{};
+        const decision=event?{...fields,action_success}:undefined;
+        return {i,previous,held,action_success:success,won:view.won,feedback,errorMessage,...goalProgress(view),decision,reviews:events.filter(e=>e.frame===frame&&e.round)};
       }).filter(x=>p.index===undefined||x.i===p.index);
       return {content:[{type:"text",text:JSON.stringify({planning,observations})}],details:{}};
     }});
@@ -30,7 +32,8 @@ export function toolsFor(dir:string,history:View[],role:Role) {
     parameters:Type.Object({index:Type.Integer({minimum:0})}), async execute(_,p:any){
       const view = history[p.index];
       if (!view) throw Error("Unknown observation");
-      return {content:[{type:"text",text:JSON.stringify(view)},{type:"image",mimeType:"image/png",
+      const {success,...observation}=view;
+      return {content:[{type:"text",text:JSON.stringify({...observation,action_success:success})},{type:"image",mimeType:"image/png",
         data:readFileSync(dir+"/"+view.frame,"base64")}],details:{index:p.index}};
     }});
   return list;

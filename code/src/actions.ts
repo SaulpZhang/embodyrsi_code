@@ -6,7 +6,7 @@ export type Proposal={command:string; reason:string; callId:string};
 type SubmitTool=(proposal:Proposal)=>Promise<Array<{type:"text";text:string}|{type:"image";mimeType:string;data:string}>>;
 export function actionTools(submit:SubmitTool):ToolDefinition[] {
   return [{name:"alfworld_action",label:"ALFWorld action",
-    description:"Submit one ALFWorld command. Check executed, success, feedback and the new image. If held for review, reconsider the advice first.",
+    description:"Submit one ALFWorld command. Check executed, action_success, feedback and the new image. Only won=true confirms task completion. If held for review, reconsider the advice first.",
     parameters:Type.Object({
       command:Type.String({description:"One ALFWorld command, passed verbatim to the native controller after review."}),
       reason:Type.String({minLength:1,description:"Brief evidence linking the action to the observation and global plan."})

@@ -94,6 +94,24 @@ assert.equal(observations[0].goal_conditions_total,3);
 writeFileSync(root+"/0000.png",Buffer.from("image fixture"));
 assert.equal((await invoke("inspect_scene",{index:0})).content[1].type,"image");
 await assert.rejects(invoke("inspect_scene",{index:1}),/Unknown observation/);
+{
+  const after={...view,frame:"0001.png",previous:"go to desk 1"};
+  writeFileSync(root+"/0001.png",Buffer.from("image fixture"));
+  writeFileSync(root+"/events.jsonl",JSON.stringify({after:after.frame,success:true,won:false}));
+  const lookup=toolsFor(root,[view,after],"CTA");
+  for(const name of ["history","inspect_scene"]){
+    const reply=await lookup.find(t=>t.name===name)!.execute("test",{index:1},undefined,undefined,{} as any);
+    const data=JSON.parse((reply.content[0] as any).text);
+    const result=name==="history"?data.observations[0]:data;
+    assert.equal(result.action_success,true);
+    assert.equal(result.won,false);
+    assert(!("success" in result));
+    if(name==="history"){
+      assert.equal(result.decision.action_success,true);
+      assert(!("success" in result.decision));
+    }
+  }
+}
 console.log("PASS 7 native tools, chroot, syscall filter, snapshots and scene access");
 assert.throws(()=>config(root+"/missing"),/ENOENT/);
 writeFileSync(root+"/.env",["EXPERIMENT=unit","MODE=full","SPLIT=train","START=0","EPISODES=1",
@@ -344,7 +362,11 @@ try {
     assert.equal(held.advice.decision,"SUGGEST");
     assert.equal(held.advice.suggestion,"CHECK_RIGHT_MARKER");
     const executedData=JSON.parse(next.at(-1).content[0].text);
+    assert(!("action_success" in held || "success" in held));
     assert.equal(executedData.executed,true);
+    assert.equal(executedData.action_success,true);
+    assert.equal(executedData.won,false);
+    assert(!("success" in executedData));
     assert(!("notice" in executedData || "source" in executedData || "advice" in executedData));
     console.log("PASS optional CTA notice, pre-action won and matching tool ID only on held action");
     // Actual Pi request bodies: initial Task, CTA review, held proposal, new observation, next CTA.
