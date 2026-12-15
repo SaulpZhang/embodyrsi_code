@@ -61,6 +61,14 @@ def run(split, index, out):
         random.Random(42).shuffle(paths)
         path = paths[index]
         data = json.loads(path.read_text())
+    # --resilience-fix overlays this file onto pre-template snapshots. Keep
+    # their original goal and avoid importing a module absent from the snapshot.
+    if os.environ.get("EMBODY_LEGACY_REVIEW") == "1":
+        instruction = data["turk_annotations"]["anns"][0]["task_desc"]
+    else:
+        from task_instruction import task_instruction
+        instruction = task_instruction(data["task_type"], data["pddl_params"])
+
     scene = data["scene"]
     env = StartupThorEnv(build_path=os.environ["THOR_BIN"],
                   player_screen_width=FRAME_SIZE, player_screen_height=FRAME_SIZE)
@@ -100,7 +108,7 @@ def run(split, index, out):
             won = bool(env.get_goal_satisfied())
             met, total = env.get_goal_conditions_met()
             print(json.dumps(dict(game=data["task_id"], frame=name,
-                instruction=data["turk_annotations"]["anns"][0]["task_desc"],
+                instruction=instruction,
                 controller="OracleAgent", feedback=feedback, commands=options, held=[o["objectType"] for o in meta["inventoryObjects"]],
                 success=success, goal_conditions_met=int(met), goal_conditions_total=int(total),
                 errorMessage=error, won=won)), file=pipe, flush=True)

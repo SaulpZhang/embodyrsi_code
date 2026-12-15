@@ -92,6 +92,14 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 旧实验可以在项目根目录执行 python3 code/src/export_chat.py runs/实验名/fixed 。脚本将已可读的 Pi 会话转换为每角色 chat-*.json，包含 messages 及压缩记录。它是历史对话视图，无法还原每次调用的最终请求和工具参数表。运行中的容器可能暂时独占会话目录，可在任务结束后再次执行。
 
+### ALFWorld 任务目标
+
+新实验使用统一的英文目标模板。`code/src/task_instruction.py` 只从任务类型和 `pddl_params` 生成最终目标，供 TASK 和 CTA 共用。目标包含数量、切片、清洗或温度状态、容器关系，灯光任务要求持有指定物品且亮灯在视野内。模板不读取专家轨迹、分步指令、物体初始位置或实例编号。每一步的 `instruction` 可在 `events.jsonl` 中核对。
+
+所有模式和数据划分使用相同规则。旧实验按快照恢复，旧版 `--resilience-fix` 恢复仍使用第一条人工标注。新旧实验的指令来源不同，比较模式时应使用相同版本重新评测，并注明训练存档的来源。
+
+    python code/src/task_instruction_test.py
+
 ### ALFWorld 原生命令与失败反馈
 
 新任务启动时，alfworld_parser.py 在当前 Python 进程内检测原生名称解析问题，保留 sofa 1 的词尾和 sliced-apple 1 等名称中的连字符，忽略空场景描述中的 nothing。原生解析器把 help 识别为 PASS 时，候选列表不展示 help。
