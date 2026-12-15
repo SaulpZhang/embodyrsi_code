@@ -94,9 +94,11 @@ train 对应 train，valid 对应 valid_seen，test 对应 valid_unseen 未见�
 
 ### ALFWorld 任务目标
 
-新实验使用统一的英文目标模板。`code/src/task_instruction.py` 只从任务类型和 `pddl_params` 生成最终目标，供 TASK 和 CTA 共用。目标包含数量、切片、清洗或温度状态、容器关系，灯光任务要求持有指定物品且亮灯在视野内。模板不读取专家轨迹、分步指令、物体初始位置或实例编号。每一步的 `instruction` 可在 `events.jsonl` 中核对。
+新实验直接使用 ALFWorld 原生的 `get_templated_task_desc(traj_data)`，不改写返回文本。每个任务在启动 THOR 前生成一次指令，TASK 与 CTA 共用。可在 `events.jsonl` 的 `instruction` 字段核对原文。
 
-所有模式和数据划分使用相同规则。旧实验按快照恢复，旧版 `--resilience-fix` 恢复仍使用第一条人工标注。新旧实验的指令来源不同，比较模式时应使用相同版本重新评测，并注明训练存档的来源。
+`code/src/task_instruction.py` 用固定种子 42 和数据集的 `task_id` 构造字符串 `42:<task_id>`，仅在选择原生模板期间使用，随后恢复随机状态。相同数据和 ALFWorld 版本下，同一任务在不同模式、执行顺序、重试和新实验恢复时使用相同指令。复现实验请保持运行环境及模板库版本一致（CCI 验证版本为 ALFWorld 0.4.2）。
+
+旧实验按快照恢复，旧版 `--resilience-fix` 恢复仍使用第一条人工标注。新旧实验的指令来源不同，比较模式时应使用相同版本重新评测，并注明训练存档的来源。
 
     python code/src/task_instruction_test.py
 

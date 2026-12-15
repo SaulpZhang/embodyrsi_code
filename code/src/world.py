@@ -67,7 +67,7 @@ def run(split, index, out):
         instruction = data["turk_annotations"]["anns"][0]["task_desc"]
     else:
         from task_instruction import task_instruction
-        instruction = task_instruction(data["task_type"], data["pddl_params"])
+        instruction = task_instruction(data)
 
     scene = data["scene"]
     env = StartupThorEnv(build_path=os.environ["THOR_BIN"],
