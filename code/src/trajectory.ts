@@ -33,7 +33,10 @@ export function trajectory(dir:string,system:string,definitions:ToolDefinition[]
     let frame:string|undefined;
     for(const p of typeof m.content==="string"?[{type:"text",text:m.content}]:m.content){
       if(p.type==="text"){
-        try{frame=JSON.parse(p.text)?.frame??frame;}catch{/* plain text */}
+        // User turns end with compact JSON after an optional instruction prefix.
+        const text=p.text;
+        const split=m.role==="user" ? text.lastIndexOf("\n\n{") : -1;
+        try{frame=JSON.parse(split<0?text:text.slice(split+2))?.frame??frame;}catch{/* plain text */}
         parts.push({type:"text",text:p.text});
       } else if(p.type==="image") parts.push(image(p,frame));
       else if(p.type==="thinking") out.reasoning_content=(out.reasoning_content??"")+p.thinking;

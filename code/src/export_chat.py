@@ -37,7 +37,10 @@ def export(session):
             if kind == "text":
                 parts.append({"type":"text", "text":part["text"]})
                 try:
-                    obj = json.loads(part["text"])
+                    text = part["text"]
+                    # Preserve the original message, including a possible goal prefix.
+                    boundary = text.rfind("\n\n{") if sender == "user" else -1
+                    obj = json.loads(text if boundary < 0 else text[boundary+2:])
                     if isinstance(obj, dict) and isinstance(obj.get("frame"), str):
                         frame = obj["frame"]
                 except ValueError:

@@ -68,6 +68,9 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
     if(!templates[phase]) throw Error("Missing prompt: "+role+"/"+phase);
     return templates[phase];
   };
+  // Historical recovery overlays keep their original prompt files and JSON-only turns.
+  const prefix=process.env.EMBODY_LEGACY_REVIEW==="1"?"":prompt("user_prefix")+"\n\n";
+  const userPrompt=(data:object)=>prefix+JSON.stringify(data);
   // Identify advice before its text, also on a retry after context compaction.
   const labelAdvice=(stage:string|undefined,data:object)=>
     role==="TASK" && stage==="decide" && "advice" in data && process.env.EMBODY_LEGACY_REVIEW!=="1"
@@ -324,7 +327,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
       if(handler && stage!=="plan" && session.messages.at(-1)?.role==="toolResult"){
         await continueTurn();
       } else {
-        await session.prompt(JSON.stringify({phase,...input,format:prompt(phase)}),
+        await session.prompt(userPrompt({phase,...input,format:prompt(phase)}),
           {images,expandPromptTemplates:false});
       }
       await settle();
@@ -352,7 +355,7 @@ export async function mind(role:Role, cfg:Config, h:Harness, dir:string, history
           session.agent.state.messages=session.messages.slice(0,-1);
           await continueTurn();
         } else {
-          await session.prompt(JSON.stringify({phase,...input,...(latestPlan?{plan:latestPlan}:{}),format:prompt(phase),retry}),
+          await session.prompt(userPrompt({phase,...input,...(latestPlan?{plan:latestPlan}:{}),format:prompt(phase),retry}),
             {images,expandPromptTemplates:false});
         }
         await settle();

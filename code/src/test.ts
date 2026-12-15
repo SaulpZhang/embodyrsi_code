@@ -372,7 +372,12 @@ try {
     // Actual Pi request bodies: initial Task, CTA review, held proposal, new observation, next CTA.
     for(const [msg,met] of [[next[1],0],[JSON.parse(payloads[2]).at(-1),0],[next[5],0],
                            [next.at(-1),1],[JSON.parse(payloads[6]).at(-1),1]] as const) {
-      const data=JSON.parse(typeof msg.content==="string"?msg.content:msg.content[0].text);
+      const text=typeof msg.content==="string"?msg.content:msg.content[0].text;
+      const role=msg===next[1]?"task":"cta";
+      const prefix=msg.role==="user"?readFileSync("prompts/"+role+"/user_prefix.md","utf8").trim()+"\n\n":"";
+      assert(text.startsWith(prefix+"{"));
+      if(msg.role==="user") assert(prefix.includes("instruction") && prefix.includes("won=true"));
+      const data=JSON.parse(text.slice(prefix.length));
       const state=data.current_state??data;
       assert.equal(state.goal_conditions_met,met);
       assert.equal(state.goal_conditions_total,3);
@@ -410,6 +415,11 @@ try {
     const calls=readdirSync(path).sort().filter(f=>f.endsWith(".json")).map(f=>JSON.parse(readFileSync(path+f,"utf8")));
     assert.equal(calls.length,role==="TASK"?6:2);
     assert.deepEqual(calls[0].request.messages,JSON.parse(payloads[role==="TASK"?0:2]));
+    const firstText=(messages:any[])=>{
+      const content=messages.find(m=>m.role==="user").content;
+      return typeof content==="string"?content:content[0].text;
+    };
+    assert.equal(firstText(chat.messages),firstText(calls[0].request.messages));
     assert(calls.every(c=>c.role===role && c.status==="complete"));
     if(role==="TASK") assert.deepEqual(calls.map(c=>c.response.choices[0].message.tool_calls[0].function.name),["update_plan","alfworld_action","update_plan","alfworld_action","alfworld_action","alfworld_action"]);
     else {
@@ -515,7 +525,8 @@ const roleDir=mkdtempSync(frameDir+"/TASK-");
 const transcript=trajectory(roleDir,"test",[]);
 for(const frame of ["0025.png","0028.png","0029.png"]){
   writeFileSync(frameDir+"/"+frame,frame==="0029.png"?"different":"same");
-  transcript.add({role:"user",content:[{type:"text",text:JSON.stringify({frame})},
+  const prefix=frame==="0025.png"?"":readFileSync("prompts/task/user_prefix.md","utf8").trim()+"\n\n";
+  transcript.add({role:"user",content:[{type:"text",text:prefix+JSON.stringify({frame})},
     {type:"image",mimeType:"image/png",data:Buffer.from("same").toString("base64")}]});
 }
 transcript.save();
